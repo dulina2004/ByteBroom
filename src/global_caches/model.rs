@@ -12,6 +12,7 @@ pub(crate) enum Group {
     Go,
     Dart,
     Android,
+    Embedded,
     Editors,
     Testing,
     Models,
@@ -28,6 +29,7 @@ impl Group {
             Self::Go => "Go",
             Self::Dart => "Flutter / Dart",
             Self::Android => "Android",
+            Self::Embedded => "Embedded development",
             Self::Editors => "IDEs and editors",
             Self::Testing => "Testing",
             Self::Models => "Machine learning",
@@ -55,6 +57,7 @@ tools! {
     VsCode => "Visual Studio Code", Editors; Playwright => "Playwright", Testing;
     Cypress => "Cypress", Testing; Puppeteer => "Puppeteer", Testing;
     HuggingFace => "Hugging Face", Models; Pytorch => "PyTorch Hub", Models;
+    Arduino => "Arduino IDE / CLI", Embedded;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -181,6 +184,13 @@ pub(crate) struct Resource {
 }
 
 impl Resource {
+    pub(crate) fn scope_identity(&self) -> Option<crate::scanner::ScopeIdentity> {
+        self.identity
+            .as_ref()
+            .filter(|id| id.file != [0; 16])
+            .map(|id| crate::scanner::ScopeIdentity(id.volume, id.file, id.canonical.clone()))
+    }
+
     pub(crate) fn can_select(&self) -> bool {
         self.identity.is_some()
     }

@@ -1,6 +1,8 @@
-import { Button, CheckBox, ComboBox, LineEdit, ProgressIndicator } from "std-widgets.slint";
+import { Button, ButtonTone } from "../components/button.slint";
+import { CheckBox, ComboBox, LineEdit, ProgressIndicator } from "std-widgets.slint";
+import { FileAction, FileOrigin, FileActions } from "../components/file-actions.slint";
 import { Glyph } from "../components/icon.slint";
-import { EmptyState, Panel, PanelHeading, SecondaryText } from "../components/panel.slint";
+import { Divider, EmptyState, Panel, PanelHeading, SecondaryText } from "../components/panel.slint";
 import { Theme } from "../theme.slint";
 import { ScanMetric } from "scan.slint";
 
@@ -8,14 +10,15 @@ export struct CleanupSummary { selected: string, size: string, eligible: string,
 export struct CleanupItem {
     source: string, id: int, name: string, path: string, owner: string, category: string, size: string,
     evidence: string, description: string, regeneration: string, warning: string, state: string,
-    selectable: bool, selected: bool, excluded: bool, open: bool,
+    selectable: bool, selected: bool, excluded: bool, open: bool, approved: bool, project-caches: bool,
 }
 
 component CandidateDetails inherits VerticalLayout {
     in property <CleanupItem> item;
+    in property <bool> show-path: true;
     spacing: 6px;
-    SecondaryText { text: root.item.path; wrap: char-wrap; }
-    SecondaryText { text: "Project  " + root.item.owner; wrap: char-wrap; }
+    if root.show-path: SecondaryText { text: root.item.path; wrap: char-wrap; }
+    SecondaryText { text: "Owner  " + root.item.owner; wrap: char-wrap; }
     SecondaryText { text: "Evidence  " + root.item.evidence; }
     SecondaryText { text: root.item.description; }
     SecondaryText { text: root.item.regeneration; }
@@ -23,12 +26,31 @@ component CandidateDetails inherits VerticalLayout {
 }
 
 export component CleanupPage inherits VerticalLayout {
+    in property <bool> actions-enabled;
+    in property <bool> permission-help;
+    in property <bool> can-elevate;
+    callback request-elevation();
+    callback file-action(FileOrigin, int, FileAction);
+    in property <bool> can-execute;
+    in property <bool> confirming;
+    in-out property <bool> acknowledged;
+    in property <bool> removing;
+    in property <bool> can-rescan;
+    in property <string> plan-key;
+    in property <string> result-title;
+    in property <[CleanupItem]> results;
+    callback begin-confirmation(string);
+    callback cancel-confirmation();
+    callback execute(string, bool);
+    callback rescan();
     in property <[CleanupItem]> rows;
     in property <[CleanupItem]> plan-rows;
+    in property <int> plan-count;
     in property <CleanupItem> detail;
     in property <CleanupSummary> summary;
     in property <bool> inventory-ready;
     in property <bool> can-preview;
+    in property <bool> can-select-page;
     in property <bool> busy;
     in property <bool> cancelling;
     in property <bool> scan-busy;
@@ -51,18 +73,21 @@ export component CleanupPage inherits VerticalLayout {
     callback exclude(string, int);
     callback clear();
     callback select-page();
+    callback select-project(string, int);
     callback preview();
     callback cancel();
     callback close-preview();
+    callback start-scan();
     alignment: start;
     spacing: 16px;
 
-    SecondaryText { text: "Cleanup currently supports read-only previews. Recycle Bin and permanent removal are unavailable."; }
-
-    if !root.inventory-ready: EmptyState {
+    if !root.inventory-ready && root.result-title == "" && !root.removing: EmptyState {
         glyph: Glyph.cleanup;
         title: "No cleanup candidates";
-        detail: "Scan a development folder to review its detected artifacts here. Global developer resources are analysis-only.";
+        detail: "Scan a project folder to find its generated folders.";
+        action: "Scan a project folder…";
+        action-enabled: !root.scan-busy;
+        activated => { root.start-scan(); }
     }
 
     if root.inventory-ready: HorizontalLayout {
@@ -74,29 +99,67 @@ export component CleanupPage inherits VerticalLayout {
     }
     if root.inventory-ready: HorizontalLayout {
         spacing: 8px;
-        SecondaryText { text: root.summary.review + " selected for individual review"; horizontal-stretch: 1; vertical-alignment: center; }
+        SecondaryText {
+            text: root.can-preview ? root.summary.review + " selected for individual review" : "Use Add to cleanup beside a folder to start.";
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
         Button { text: "Clear selection"; enabled: !root.scan-busy && root.can-preview; clicked => { root.clear(); } }
         if !root.busy: Button {
+            tone: ButtonTone.primary;
             text: "Preview cleanup";
             enabled: !root.scan-busy && root.can-preview;
             clicked => { root.preview(); }
         }
         if root.busy: Button {
-            text: "Cancel preview";
+            text: root.removing ? "Cancel remaining removal" : "Cancel preview";
             enabled: !root.cancelling;
             clicked => { root.cancel(); }
         }
     }
     if root.coverage != "": SecondaryText { text: root.coverage; }
     if root.notice != "": SecondaryText { text: root.notice; color: Theme.warning; }
+    if root.permission-help: VerticalLayout {
+        spacing: 6px;
+        SecondaryText {
+            text: root.can-elevate ?
+                "Windows denied access. Administrator permissions may help. After restarting, scan again and review a new plan." :
+                "Windows denied access. Check the folder's permissions before scanning again.";
+            color: Theme.warning;
+        }
+        if root.can-elevate: Button {
+            text: "Run as Administrator";
+            enabled: !root.scan-busy;
+            clicked => { root.request-elevation(); }
+        }
+    }
     if root.busy: Panel {
         min-height: work.min-height;
         work := VerticalLayout {
             padding: 14px;
             spacing: 7px;
-            PanelHeading { text: "Validating selected folders"; }
-            SecondaryText { text: root.progress; }
+            PanelHeading { text: root.removing ? "Removing approved artifacts" : "Validating selected folders"; }
+            SecondaryText { text: root.progress; wrap: char-wrap; }
             ProgressIndicator { indeterminate: true; }
+        }
+    }
+    if root.result-title != "": Panel {
+        min-height: results-layout.min-height;
+        results-layout := VerticalLayout {
+            padding: 16px;
+            spacing: 9px;
+            PanelHeading { text: root.result-title; }
+            SecondaryText { text: "Drive capacity refreshes automatically. Logical sizes describe file lengths; available space can change independently."; }
+            for entry in root.results: VerticalLayout {
+                spacing: 4px;
+                SecondaryText { text: entry.path; wrap: char-wrap; }
+                SecondaryText { text: entry.state; }
+                if entry.open: FileActions {
+                    enabled: root.actions-enabled;
+                    action(kind) => { root.file-action(FileOrigin.cleanup-result, entry.id, kind); }
+                }
+            }
+            Button { text: "Rescan affected scope"; enabled: root.can-rescan && !root.scan-busy; clicked => { root.rescan(); } }
         }
     }
     if root.preview-ready: Panel {
@@ -107,15 +170,54 @@ export component CleanupPage inherits VerticalLayout {
             HorizontalLayout {
                 PanelHeading { text: root.plan-title; horizontal-stretch: 1; vertical-alignment: center; }
                 Button { text: "Close preview"; enabled: !root.scan-busy; clicked => { root.close-preview(); } }
+                if root.can-execute && !root.confirming: Button {
+                    tone: ButtonTone.normal;
+                    text: "Review permanent deletion…";
+                    enabled: !root.scan-busy;
+                    clicked => { root.begin-confirmation(root.plan-key); }
+                }
             }
             SecondaryText { text: root.plan-summary; }
-            SecondaryText { text: "Method: metadata inspection only. Logical sizes describe file lengths. Directory contents can change after validation."; }
+            SecondaryText {
+                text: root.can-execute ? "Available method: permanent deletion. ByteBroom checks the reviewed files again before removal." :
+                    "No selected artifacts passed the safety checks. Review the reasons below.";
+            }
+            if root.confirming: Panel {
+                background: Theme.danger-surface;
+                confirm-layout := VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    init => { cancel-button.focus(); }
+                    PanelHeading {
+                        text: root.plan-count == 1 ? "Permanently delete " + root.plan-rows[0].name + "?" : "Permanently delete " + root.plan-count + " artifacts?";
+                        color: Theme.danger;
+                        wrap: word-wrap;
+                    }
+                    if root.plan-count == 1: SecondaryText { text: root.plan-rows[0].path; wrap: char-wrap; }
+                    SecondaryText { text: "Permanent deletion bypasses the Recycle Bin and cannot be undone. The preview marks each approved target Ready to delete."; }
+                    CheckBox {
+                        text: "I understand this operation is permanent";
+                        checked <=> root.acknowledged;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        cancel-button := Button { text: "Cancel confirmation"; clicked => { root.cancel-confirmation(); } }
+                        Button {
+                            tone: ButtonTone.danger;
+                            text: "Permanently delete";
+                            enabled: root.acknowledged && root.can-execute && !root.scan-busy;
+                            clicked => { root.execute(root.plan-key, root.acknowledged); }
+                        }
+                    }
+                }
+            }
             for item in root.plan-rows: VerticalLayout {
                 spacing: 5px;
-                Rectangle { height: 1px; background: Theme.stroke; }
+                Divider {}
                 Text { text: item.name + "  ·  " + item.size; color: Theme.text; font-weight: 650; }
-                SecondaryText { text: item.category + "  ·  " + item.state; }
-                CandidateDetails { item: item; }
+                SecondaryText { text: item.category + "  ·  " + item.state; color: item.approved ? Theme.secondary : Theme.warning; }
+                CandidateDetails { item: item; show-path: !(root.confirming && root.plan-count == 1 && item.approved); }
             }
         }
     }
@@ -133,7 +235,7 @@ export component CleanupPage inherits VerticalLayout {
             }
             facet := ComboBox {
                 current-index: root.facet-index;
-                model: ["All candidates", "Eligible for bulk review", "Individual review", "Unavailable", "Selected", "Excluded"];
+                model: ["All candidates", "Low-risk caches", "Individual review", "Unavailable", "Selected", "Excluded"];
                 accessible-label: "Cleanup eligibility filter";
                 selected => { root.filter(search.text, self.current-index); }
             }
@@ -143,8 +245,13 @@ export component CleanupPage inherits VerticalLayout {
             detail-layout := VerticalLayout {
                 padding: 14px;
                 spacing: 8px;
-                HorizontalLayout {
+                FlexboxLayout {
                     PanelHeading { text: root.detail.name; horizontal-stretch: 1; vertical-alignment: center; }
+                    if root.detail.selectable && !root.detail.excluded: Button {
+                        text: root.detail.selected ? "Remove selection" : "Add to cleanup";
+                        enabled: !root.scan-busy;
+                        clicked => { root.select(root.detail.source, root.detail.id, !root.detail.selected); }
+                    }
                     if root.detail.selectable: Button {
                         text: root.detail.excluded ? "Restore to candidates" : "Exclude for this session";
                         enabled: !root.scan-busy;
@@ -154,36 +261,57 @@ export component CleanupPage inherits VerticalLayout {
                 }
                 SecondaryText { text: root.detail.category + "  ·  " + root.detail.state; }
                 CandidateDetails { item: root.detail; }
+                FileActions {
+                    can-delete: root.detail.selectable && !root.detail.excluded;
+                    enabled: root.actions-enabled;
+                    action(kind) => { root.file-action(FileOrigin.cleanup, root.detail.id, kind); }
+                }
+                if root.detail.project-caches: Button {
+                    text: "Add low-risk caches from this project";
+                    enabled: !root.scan-busy;
+                    clicked => { root.select-project(root.detail.source, root.detail.id); }
+                }
             }
         }
         HorizontalLayout {
             spacing: 8px;
             SecondaryText { text: root.matches; horizontal-stretch: 1; vertical-alignment: center; }
-            Button { text: "Select eligible on page"; enabled: !root.scan-busy && root.rows.length > 0; clicked => { root.select-page(); } }
+            Button { text: "Add low-risk caches on page"; enabled: !root.scan-busy && root.can-select-page; clicked => { root.select-page(); } }
             SecondaryText { text: root.page-label; vertical-alignment: center; }
             Button { text: "Previous"; enabled: root.previous; clicked => { root.page(-1); } }
             Button { text: "Next"; enabled: root.next; clicked => { root.page(1); } }
         }
         if root.rows.length == 0: SecondaryText { text: "No candidates match these filters."; }
-        for row in root.rows: VerticalLayout {
-            spacing: 5px;
-            Rectangle { height: 1px; background: Theme.stroke; }
-            HorizontalLayout {
-                spacing: 8px;
-                CheckBox {
-                    checked: row.selected;
-                    accessible-label: "Select " + row.name + " at " + row.path;
-                    enabled: !root.scan-busy && row.selectable && !row.excluded;
-                    toggled => { root.select(row.source, row.id, self.checked); }
+        if root.rows.length > 0: Panel {
+            VerticalLayout {
+                for row[index] in root.rows: VerticalLayout {
+                    if index > 0: Divider {}
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            Text { text: row.name; color: Theme.text; font-weight: 650; overflow: elide; min-width: 0px; }
+                            Text { text: row.path; color: Theme.secondary; min-width: 0px; overflow: elide; font-size: 12px; }
+                            SecondaryText { text: row.category + " · " + row.state; }
+                        }
+                        Text { text: row.size; color: Theme.text; vertical-alignment: center; }
+                        Button {
+                            tone: ButtonTone.quiet;
+                            text: "Details"; accessible-label: "Cleanup details for " + row.name;
+                            clicked => { root.inspect(row.id); }
+                        }
+                        if row.selectable && !row.excluded: Button {
+                            text: row.selected ? "Remove selection" : "Add to cleanup";
+                            selected: row.selected;
+                            accessible-label: row.selected ? "Remove " + row.name + " from cleanup at " + row.path : "Add " + row.name + " to cleanup at " + row.path;
+                            enabled: !root.scan-busy;
+                            clicked => { root.select(row.source, row.id, !row.selected); }
+                        }
+                    }
                 }
-                Text {
-                    text: row.name + "  ·  " + row.path;
-                    color: Theme.text; min-width: 0px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
-                }
-                Text { text: row.size; color: Theme.text; vertical-alignment: center; }
-                Button { text: "Details"; accessible-label: "Cleanup details for " + row.name; clicked => { root.inspect(row.id); } }
             }
-            SecondaryText { text: row.category + "  ·  " + row.state; }
         }
     }
 }

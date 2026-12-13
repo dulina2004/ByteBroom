@@ -7,7 +7,10 @@ use crate::{
     storage::format_bytes,
 };
 
-use super::{AnalysisCard, AnalysisDetail, AnalysisEntry, AnalysisFilter, AnalysisTile, AppWindow};
+use super::{
+    AnalysisCard, AnalysisDetail, AnalysisEntry, AnalysisFilter, AnalysisTile, AppWindow,
+    cleanup::CleanupView,
+};
 
 const PAGE_SIZE: usize = 12;
 const MINIMUMS: [u64; 4] = [100 << 20, 500 << 20, 1 << 30, 5 << 30];
@@ -20,6 +23,7 @@ pub(super) struct Analyzer {
 }
 
 struct View {
+    cleanup: Rc<CleanupView>,
     scans: [Option<Catalog>; 2],
     global: Option<[Dataset; 6]>,
     snapshot: usize,
@@ -38,6 +42,7 @@ struct View {
 impl Default for View {
     fn default() -> Self {
         Self {
+            cleanup: Rc::default(),
             scans: [None, None],
             global: None,
             snapshot: 0,
@@ -56,8 +61,14 @@ impl Default for View {
 }
 
 impl Analyzer {
-    pub(super) fn attach(window: &AppWindow) -> Rc<Self> {
-        let analyzer = Rc::new(Self::default());
+    pub(super) fn attach(window: &AppWindow, cleanup: Rc<CleanupView>) -> Rc<Self> {
+        let analyzer = Rc::new(Self {
+            state: RefCell::new(View {
+                cleanup,
+                ..View::default()
+            }),
+            ..Self::default()
+        });
         let (view, ui) = (Rc::clone(&analyzer), window.as_weak());
         window.on_analysis_mode_changed(move |mode| {
             if let Some(window) = ui.upgrade() {
@@ -179,10 +190,29 @@ impl Analyzer {
         state.reset(window);
     }
 
+    pub(super) fn invalidate_project_scans(&self, window: &AppWindow) {
+        self.filter_timer.stop();
+        let mut state = self.state.borrow_mut();
+        state.scans = [None, None];
+        state.snapshot = 0;
+        state.route.clear();
+        state.reset(window);
+    }
+
     #[cfg(windows)]
     pub(super) fn global(&self, window: &AppWindow, dataset: [Dataset; 6]) {
         let mut state = self.state.borrow_mut();
         state.global = Some(dataset);
+        if state.mode >= 4 {
+            self.filter_timer.stop();
+            state.reset(window);
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn invalidate_global(&self, window: &AppWindow) {
+        let mut state = self.state.borrow_mut();
+        state.global = None;
         if state.mode >= 4 {
             self.filter_timer.stop();
             state.reset(window);
@@ -195,6 +225,14 @@ impl Analyzer {
         (state.mode == 0)
             .then(|| catalog.folder(&state.route).map(|(_, path)| path))
             .flatten()
+    }
+
+    pub(super) fn file_path(&self, index: usize, deleting: bool) -> Option<PathBuf> {
+        let state = self.state.borrow();
+        if state.selected != Some(index) || deleting && (state.snapshot != 0 || state.mode >= 2) {
+            return None;
+        }
+        state.items().get(index)?.path.clone()
     }
 }
 
@@ -555,11 +593,19 @@ impl View {
         let details = match self.selected {
             Some(index) if self.items().get(index).is_some() => {
                 let item = &self.items()[index];
+                let (can_delete, delete_reason) = match item.path.as_deref() {
+                    Some(path) if self.snapshot == 0 && self.mode < 2 => {
+                        let (id, reason) = self.cleanup.delete_option(path);
+                        (id.is_some(), reason)
+                    }
+                    Some(_) => (false, "Cleanup uses eligible artifacts from the latest project scan."),
+                    None => (false, ""),
+                };
                 AnalysisDetail { name: item.name.as_str().into(), size: size(item.bytes).into(),
                     path: item.path.as_ref().map(|path| path.to_string_lossy().as_ref().into()).unwrap_or_default(),
                     category: if item.group.is_empty() { item.category.into() } else { format!("{} · {}", item.category, item.group).into() },
                     description: item.description.as_str().into(), status: item.status.into(), risk: item.risk.into(),
-                    enter: item.child.is_some() }
+                    enter: item.child.is_some(), can_delete, delete_reason: delete_reason.into() }
             }
             Some(index) if index == self.items().len() && self.chart_other.is_some() => AnalysisDetail {
                 name: "Other visible results".into(), size: size(self.chart_other).into(),

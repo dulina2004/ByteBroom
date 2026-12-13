@@ -1,5 +1,6 @@
+import { Button, ButtonTone } from "../components/button.slint";
 import { Theme } from "../theme.slint";
-import { Panel, PanelHeading, SecondaryText } from "../components/panel.slint";
+import { Divider, Panel, PanelHeading, SecondaryText } from "../components/panel.slint";
 
 component SettingRow inherits HorizontalLayout {
     in property <string> label;
@@ -13,29 +14,47 @@ component SettingRow inherits HorizontalLayout {
 
 export component SettingsPage inherits VerticalLayout {
     in property <string> app-version;
+    in property <string> privilege-status;
+    in property <bool> can-elevate;
+    in property <bool> busy;
+    callback request-elevation();
     spacing: 16px;
     alignment: start;
 
     Panel {
-        min-height: 108px;
+        min-height: permissions.min-height;
         vertical-stretch: 0;
-        VerticalLayout {
-            padding: 17px;
-            spacing: 8px;
-            alignment: center;
-            PanelHeading { text: "Appearance"; }
-            SettingRow { label: "Theme"; value: "Dark (preview default)"; }
+        permissions := VerticalLayout {
+            padding: Theme.card-padding;
+            spacing: 10px;
+            PanelHeading { text: "Windows permissions"; }
+            SettingRow { label: "Process"; value: root.privilege-status; }
+            if root.can-elevate: Divider {}
+            if root.can-elevate: HorizontalLayout {
+                spacing: 12px;
+                SecondaryText {
+                    text: "Restart with elevated permissions to inspect more Windows locations.";
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Button {
+                    text: "Run as Administrator";
+                    enabled: !root.busy;
+                    clicked => { root.request-elevation(); }
+                }
+            }
         }
     }
     Panel {
-        min-height: 110px;
         vertical-stretch: 0;
         VerticalLayout {
-            padding: 17px;
+            padding: Theme.card-padding;
             spacing: 8px;
             alignment: center;
             PanelHeading { text: "About ByteBroom"; }
             SettingRow { label: "Version"; value: root.app-version; }
+            Divider {}
+            SettingRow { label: "Appearance"; value: Theme.dark ? "Dark" : "Light"; }
         }
     }
 }

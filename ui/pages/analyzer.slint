@@ -1,7 +1,9 @@
-import { Button, ComboBox, LineEdit, ProgressIndicator } from "std-widgets.slint";
+import { Button, ButtonTone } from "../components/button.slint";
+import { ComboBox, LineEdit, ProgressIndicator } from "std-widgets.slint";
+import { FileAction, FileActions } from "../components/file-actions.slint";
 import { Theme } from "../theme.slint";
 import { Glyph } from "../components/icon.slint";
-import { Panel, PanelHeading, SecondaryText, EmptyState } from "../components/panel.slint";
+import { Divider, Panel, PanelHeading, SecondaryText, SectionLabel, EmptyState } from "../components/panel.slint";
 import { AnalysisTile, Treemap } from "../components/treemap.slint";
 import { ScanDisplay, ScanMetric, ScanPhase } from "scan.slint";
 
@@ -9,11 +11,13 @@ export { AnalysisTile }
 export struct AnalysisCard { label: string, value: string }
 export struct AnalysisEntry { id: int, name: string, subtitle: string, size: string }
 export struct AnalysisFilter { query: string, facet: int, minimum: int, sort: int }
-export struct AnalysisDetail { name: string, path: string, size: string, category: string, description: string, status: string, risk: string, enter: bool }
+export struct AnalysisDetail { name: string, path: string, size: string, category: string, description: string, status: string, risk: string, enter: bool, can-delete: bool, delete-reason: string }
 
 component DetailPanel inherits Panel {
     in property <AnalysisDetail> item;
+    in property <bool> actions-enabled;
     callback enter();
+    callback file-action(FileAction);
     min-height: details.min-height;
     vertical-stretch: 0;
     details := VerticalLayout {
@@ -28,10 +32,16 @@ component DetailPanel inherits Panel {
                 clicked => { root.enter(); }
             }
         }
+        if root.item.path != "": FileActions {
+            can-delete: root.item.can-delete;
+            enabled: root.actions-enabled;
+            action(kind) => { root.file-action(kind); }
+        }
         if root.item.category != "": SecondaryText { text: root.item.category + "  ·  " + root.item.status; }
         if root.item.risk != "": SecondaryText { text: root.item.risk; color: Theme.warning; }
         if root.item.path != "": SecondaryText { text: root.item.path; wrap: char-wrap; }
         SecondaryText { text: root.item.description; }
+        if root.item.delete-reason != "": SecondaryText { text: root.item.delete-reason; }
     }
 }
 
@@ -58,6 +68,7 @@ export component AnalyzerPage inherits VerticalLayout {
     in property <[string]> comparison;
     in property <string> comparison-note;
     in property <bool> busy;
+    in property <bool> actions-enabled;
     in property <bool> side-details;
     in property <ScanPhase> scan-phase;
     in property <ScanDisplay> progress;
@@ -74,6 +85,7 @@ export component AnalyzerPage inherits VerticalLayout {
     callback rescan();
     callback cancel();
     callback forget-previous();
+    callback file-action(FileAction);
     spacing: 14px;
     alignment: start;
     private property <bool> running: root.scan-phase == ScanPhase.scanning || root.scan-phase == ScanPhase.cancelling;
@@ -144,6 +156,7 @@ export component AnalyzerPage inherits VerticalLayout {
         if root.trail.length > 0: HorizontalLayout {
             spacing: 6px;
             for crumb[index] in root.trail: Button {
+                tone: ButtonTone.quiet;
                 text: crumb;
                 max-width: 138px;
                 accessible-label: "Open breadcrumb " + crumb;
@@ -196,38 +209,42 @@ export component AnalyzerPage inherits VerticalLayout {
                 }
             }
             SecondaryText { text: root.matches; }
-            if root.tiles.length > 0: HorizontalLayout {
-                spacing: 12px;
-                Treemap {
-                    height: 242px;
-                    horizontal-stretch: 1;
-                    tiles: root.tiles;
-                    selected: root.selected;
-                    choose(id) => { root.select(id); }
-                    viewport(width, height) => { root.resize(width, height); }
-                }
-                if root.side-details: VerticalLayout {
-                    width: 234px;
-                    alignment: start;
-                    if root.details.name != "": DetailPanel {
-                        item: root.details;
-                        enter => { root.enter(); }
-                    }
-                    if root.details.name == "": Panel {
-                        height: 104px;
-                        VerticalLayout {
-                            padding: 14px;
-                            spacing: 7px;
+            if root.tiles.length > 0: Panel {
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    PanelHeading { text: "Storage map"; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Treemap {
+                            height: 242px;
+                            horizontal-stretch: 1;
+                            tiles: root.tiles;
+                            selected: root.selected;
+                            choose(id) => { root.select(id); }
+                            viewport(width, height) => { root.resize(width, height); }
+                        }
+                        if root.side-details: VerticalLayout {
+                            width: 234px;
                             alignment: start;
-                            PanelHeading { text: "Item details"; }
-                            SecondaryText { text: "Select a tile or a row to inspect it."; }
+                            if root.details.name != "": DetailPanel {
+                                item: root.details;
+                                actions-enabled: root.actions-enabled;
+                                enter => { root.enter(); }
+                                file-action(kind) => { root.file-action(kind); }
+                            }
+                            if root.details.name == "": SecondaryText {
+                                text: "Select a tile or a measured item to see its details.";
+                            }
                         }
                     }
                 }
             }
             if root.details.name != "" && (!root.side-details || root.tiles.length == 0): DetailPanel {
                 item: root.details;
+                actions-enabled: root.actions-enabled;
                 enter => { root.enter(); }
+                file-action(kind) => { root.file-action(kind); }
             }
             if root.rows.length == 0: EmptyState {
                 glyph: Glyph.scan;
@@ -241,19 +258,36 @@ export component AnalyzerPage inherits VerticalLayout {
                 Button { text: "Previous"; enabled: root.previous-page; clicked => { root.page(-1); } }
                 Button { text: "Next"; enabled: root.next-page; clicked => { root.page(1); } }
             }
-            for row in root.rows: HorizontalLayout {
-                spacing: 10px;
-                Button {
-                    text: row.name;
-                    accessible-label: "Inspect " + row.name;
-                    checked: row.id == root.selected;
-                    horizontal-stretch: 1;
-                    min-width: 80px;
-                    max-width: 230px;
-                    clicked => { root.select(row.id); }
+            if root.rows.length > 0: Panel {
+                VerticalLayout {
+                    HorizontalLayout {
+                        padding: 12px;
+                        SectionLabel { text: "Name"; horizontal-stretch: 1; }
+                        SectionLabel { text: "Logical size"; }
+                    }
+                    for row in root.rows: VerticalLayout {
+                        Divider {}
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 12px;
+                            padding-top: 3px;
+                            padding-bottom: 3px;
+                            spacing: 8px;
+                            Button {
+                                tone: ButtonTone.quiet;
+                                text: row.name;
+                                accessible-label: "Inspect " + row.name;
+                                selected: row.id == root.selected;
+                                horizontal-stretch: 1;
+                                min-width: 80px;
+                                max-width: 230px;
+                                clicked => { root.select(row.id); }
+                            }
+                            Text { text: row.subtitle; color: Theme.secondary; overflow: elide; min-width: 0px; horizontal-stretch: 2; vertical-alignment: center; }
+                            Text { text: row.size; color: Theme.text; vertical-alignment: center; }
+                        }
+                    }
                 }
-                Text { text: row.subtitle; color: Theme.secondary; overflow: elide; min-width: 0px; horizontal-stretch: 2; vertical-alignment: center; }
-                Text { text: row.size; color: Theme.text; vertical-alignment: center; }
             }
         }
         SecondaryText { text: "Rectangle area shows logical size for the matching measured items. Windows capacity is reported separately."; }

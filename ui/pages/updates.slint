@@ -1,0 +1,120 @@
+import { Button, ButtonTone } from "../components/button.slint";
+import { FileAction, FileActions } from "../components/file-actions.slint";
+import { Divider, Panel, PanelHeading, SecondaryText, SectionLabel } from "../components/panel.slint";
+import { Theme } from "../theme.slint";
+
+export struct UpdateRow {
+    id: int,
+    name: string,
+    path: string,
+    size: string,
+    age: string,
+    evidence: string,
+}
+
+export component UpdatePage inherits VerticalLayout {
+    in property <[UpdateRow]> rows;
+    in property <string> summary;
+    in property <string> notice;
+    in property <string> page-label;
+    in property <bool> can-previous;
+    in property <bool> can-next;
+    in property <bool> available;
+    in property <bool> can-scan;
+    in property <bool> busy;
+    in property <bool> cancelling;
+    in property <bool> actions-enabled;
+    callback scan();
+    callback cancel();
+    callback turn(int);
+    callback file-action(int, FileAction);
+
+    spacing: 12px;
+    Panel {
+        VerticalLayout {
+            padding: Theme.card-padding;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 12px;
+                PanelHeading {
+                    text: root.summary != "" ? root.summary : "Check download locations";
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+                if root.busy: Button {
+                    text: root.cancelling ? "Cancelling…" : "Cancel scan";
+                    enabled: !root.cancelling;
+                    clicked => { root.cancel(); }
+                }
+                if !root.busy: Button {
+                    tone: ButtonTone.primary;
+                    text: "Scan for leftovers";
+                    enabled: root.can-scan;
+                    clicked => { root.scan(); }
+                }
+            }
+            SecondaryText {
+                text: root.available
+                    ? "Checks JetBrains Toolbox and VS Code update caches and your Downloads folder for packages last modified at least 30 days ago."
+                    : "Update leftovers scanning is available on Windows.";
+            }
+            if root.rows.length > 0: SecondaryText {
+                text: "Review each package before removing it in Explorer. Older files can still be needed for pending updates or offline installs.";
+            }
+            if root.notice != "": SecondaryText { text: root.notice; color: Theme.warning; }
+        }
+    }
+
+    if root.page-label != "": HorizontalLayout {
+        spacing: 8px;
+        SecondaryText {
+            text: root.page-label;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Button {
+            text: "Previous"; enabled: root.can-previous;
+            clicked => { root.turn(-1); }
+        }
+        Button {
+            text: "Next"; enabled: root.can-next;
+            clicked => { root.turn(1); }
+        }
+    }
+    if root.rows.length > 0: Panel {
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 14px;
+                SectionLabel { text: "Package"; horizontal-stretch: 1; }
+                SectionLabel { text: "Size"; }
+            }
+            for row in root.rows: VerticalLayout {
+                Divider {}
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        PanelHeading {
+                            text: row.name;
+                            font-size: 15px;
+                            wrap: char-wrap;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                        }
+                        Text { text: row.size; color: Theme.text; font-weight: 650; }
+                    }
+                    SecondaryText { text: row.evidence + " · " + row.age; }
+                    SecondaryText { text: row.path; font-size: 12px; wrap: char-wrap; }
+                    FileActions {
+                        folder: false;
+                        item-name: row.name;
+                        enabled: root.actions-enabled;
+                        action(action) => { root.file-action(row.id, action); }
+                    }
+                }
+            }
+        }
+    }
+}

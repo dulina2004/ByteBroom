@@ -9,8 +9,14 @@ mod cleanup;
 mod detectors;
 #[cfg(windows)]
 mod global_caches;
+#[cfg(windows)]
+mod inventory;
 mod scanner;
 mod storage;
+#[cfg(windows)]
+mod updates;
+#[cfg(windows)]
+mod windows_desktop;
 #[cfg(windows)]
 mod windows_fs;
 

@@ -4,7 +4,7 @@ mod providers;
 mod tests;
 mod windows;
 
-pub(crate) use model::{Inventory, Kind, Progress, Resource, Status, Tool};
+pub(crate) use model::{Inventory, Kind, Progress, Resource, Source, Status, Tool};
 pub(crate) use providers::CustomRoot;
 pub(crate) use windows::drive as path_drive;
 
@@ -21,7 +21,7 @@ use crate::{
     scanner::{self, Cancellation, ScanOutcome, windows::Entry},
     windows_fs::ErrorMode,
 };
-use model::{Identity, Source};
+use model::Identity;
 use providers::{Definition, Environment, Layout, Location, Plan};
 
 const MAX_LOCATIONS: usize = 512;
@@ -53,6 +53,17 @@ pub(crate) fn discover_fixture(tool: Tool, custom: &[CustomRoot]) -> Inventory {
         &Cancellation::default(),
         |_| (),
     )
+}
+
+#[cfg(test)]
+pub(crate) fn measured_default_fixture(tool: Tool, local: std::path::PathBuf) -> Inventory {
+    let env = Environment {
+        local: Some(local),
+        ..Environment::default()
+    };
+    let stop = Cancellation::default();
+    let found = discover_with(&env, Some(tool), &[], &stop, |_| ());
+    measure(found, &stop, |_| ())
 }
 
 fn discover_with(

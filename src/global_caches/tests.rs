@@ -50,6 +50,88 @@ fn assigned<'a>(inventory: &'a Inventory, tool: Tool, name: &str) -> &'a Resourc
 }
 
 #[test]
+fn arduino_measures_only_the_staging_directory() {
+    let (_fixture, env) = setup();
+    let installed = create(&env.local, "Arduino15/packages/vendor/tools");
+    fs::write(installed.join("tool.exe"), [0; 29]).unwrap();
+    let sketchbook = create(&env.home, "Documents/Arduino/libraries");
+    fs::write(sketchbook.join("local-library.zip"), [0; 31]).unwrap();
+    assert!(
+        discover_test(&env, Some(Tool::Arduino), &[])
+            .resources
+            .is_empty()
+    );
+
+    let board_downloads = create(&env.local, "Arduino15/staging/packages");
+    let library_downloads = create(&env.local, "Arduino15/staging/libraries");
+    fs::write(board_downloads.join("tool.tar.xz"), [0; 7]).unwrap();
+    fs::write(library_downloads.join("library.zip"), [0; 11]).unwrap();
+
+    let discovered = discover_test(&env, Some(Tool::Arduino), &[]);
+    assert_eq!(discovered.resources.len(), 1);
+    let row = &discovered.resources[0];
+    assert_eq!(row.path, board_downloads.parent().unwrap());
+    assert_eq!(row.source, Source::Default);
+    assert!(row.selected && row.measured.is_none());
+    let measured = measure(discovered, &Cancellation::default(), |_| ());
+    let row = &measured.resources[0];
+    assert_eq!(row.status, Status::Measured);
+    assert_eq!(row.measured.unwrap().logical_bytes, 18);
+    assert!(board_downloads.join("tool.tar.xz").is_file());
+    assert!(library_downloads.join("library.zip").is_file());
+}
+
+#[test]
+fn arduino_overrides_follow_precedence_and_remain_review_only() {
+    let (fixture, mut env) = setup();
+    let default = create(&env.local, "Arduino15/staging");
+    fs::write(default.join("archive.zip"), [1]).unwrap();
+    let data = fixture.path().join("Arduino data");
+    let staging = data.join("staging");
+    let downloads = fixture.path().join("Arduino downloads");
+    for path in [&staging, &downloads] {
+        fs::create_dir_all(path).unwrap();
+        fs::write(path.join("archive.zip"), [1]).unwrap();
+    }
+    let custom = CustomRoot {
+        tool: Tool::Arduino,
+        path: default,
+    };
+    env.variables
+        .insert("ARDUINO_DIRECTORIES_DATA", data.into_os_string());
+    let verify = |mut found: Inventory, path: &Path, source: Source| {
+        assert_eq!(found.resources.len(), 1);
+        let row = &mut found.resources[0];
+        assert_eq!(row.path, path);
+        assert_eq!(row.source, source);
+        assert!(!row.selected);
+        row.selected = true;
+        let measured = measure(found, &Cancellation::default(), |_| ());
+        assert_eq!(measured.resources[0].status, Status::Measured);
+        assert!(crate::cleanup::cache_cleanup_reason(&measured.resources[0]).is_some());
+    };
+    verify(
+        discover_test(&env, Some(Tool::Arduino), &[]),
+        &staging,
+        Source::Environment("ARDUINO_DIRECTORIES_DATA"),
+    );
+    env.variables.insert(
+        "ARDUINO_DIRECTORIES_DOWNLOADS",
+        downloads.clone().into_os_string(),
+    );
+    verify(
+        discover_test(&env, Some(Tool::Arduino), &[]),
+        &downloads,
+        Source::Environment("ARDUINO_DIRECTORIES_DOWNLOADS"),
+    );
+    verify(
+        discover_test(&env, Some(Tool::Arduino), std::slice::from_ref(&custom)),
+        &custom.path,
+        Source::Explicit,
+    );
+}
+
+#[test]
 fn discovers_documented_package_paths_without_opening_protected_homes() {
     let (_fixture, env) = setup();
     for path in [

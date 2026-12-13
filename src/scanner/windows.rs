@@ -14,8 +14,9 @@ use windows_sys::{
     Wdk::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
-            FILE_FULL_DIR_INFORMATION, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
-            FileFullDirectoryInformation, NtOpenFile, NtQueryDirectoryFile,
+            FILE_FULL_DIR_INFORMATION, FILE_ID_FULL_DIR_INFORMATION, FILE_NON_DIRECTORY_FILE,
+            FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FileFullDirectoryInformation,
+            FileIdFullDirectoryInformation, NtOpenFile, NtQueryDirectoryFile,
         },
     },
     Win32::{
@@ -28,10 +29,10 @@ use windows_sys::{
             CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE,
             FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT,
             FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo, FileIdInfo,
-            GetFileInformationByHandleEx, GetFinalPathNameByHandleW, OPEN_EXISTING, SYNCHRONIZE,
-            VOLUME_NAME_GUID,
+            FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+            FileAttributeTagInfo, FileIdInfo, GetFileInformationByHandleEx,
+            GetFinalPathNameByHandleW, OPEN_EXISTING, SYNCHRONIZE, VOLUME_NAME_GUID,
         },
         System::IO::IO_STATUS_BLOCK,
     },
@@ -43,14 +44,36 @@ use crate::detectors::Facts;
 const DIRECTORY_BUFFER_WORDS: usize = 1024;
 const SHARE_MODE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 const NAME_OFFSET: usize = offset_of!(FILE_FULL_DIR_INFORMATION, FileName);
+const ID_NAME_OFFSET: usize = offset_of!(FILE_ID_FULL_DIR_INFORMATION, FileName);
 const OFFLINE: u32 = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
 
 pub(crate) enum Entry {
     File(u64, Facts, bool),
-    NamedFile(Vec<u16>, u64),
+    NamedFile(Vec<u16>, u64, i64),
     Directory(Vec<u16>),
     Link,
     Invalid,
+}
+
+pub(crate) struct InventoryEntry {
+    pub(crate) name: Vec<u16>,
+    pub(crate) attributes: u32,
+    pub(crate) logical: u64,
+    pub(crate) allocated: u64,
+    pub(crate) created: i64,
+    pub(crate) modified: i64,
+    pub(crate) accessed: i64,
+    pub(crate) file_id: i64,
+}
+
+impl InventoryEntry {
+    pub(crate) fn directory(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+
+    pub(crate) fn skipped(&self) -> bool {
+        self.attributes & (FILE_ATTRIBUTE_REPARSE_POINT | OFFLINE) != 0
+    }
 }
 
 pub(crate) struct Directory {
@@ -59,6 +82,7 @@ pub(crate) struct Directory {
     buffer: Option<Box<[u64; DIRECTORY_BUFFER_WORDS]>>,
     offset: usize,
     end: usize,
+    inventory_ids: bool,
 }
 
 impl Directory {
@@ -78,6 +102,20 @@ impl Directory {
         cancellation: &Cancellation,
         inspect: bool,
     ) -> io::Result<Option<Self>> {
+        Ok(Self::open_route(path, cancellation, inspect, false)?.and_then(|mut route| route.pop()))
+    }
+
+    /// Keep each component live without delete sharing during a Windows desktop action.
+    pub(crate) fn pin_path(path: &Path) -> io::Result<Vec<Self>> {
+        Self::open_route(path, &Cancellation::default(), true, true)?.ok_or_else(invalid_root)
+    }
+
+    fn open_route(
+        path: &Path,
+        cancellation: &Cancellation,
+        inspect: bool,
+        pinned: bool,
+    ) -> io::Result<Option<Vec<Self>>> {
         let mut components = path.components();
         let Some(Component::Prefix(prefix)) = components.next() else {
             return Err(invalid_root());
@@ -97,6 +135,11 @@ impl Directory {
             return Ok(None);
         }
         let mut components = components.peekable();
+        let share = if pinned {
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        } else {
+            SHARE_MODE
+        };
         anchor.push(OsStr::new("\0"));
         let anchor = anchor.encode_wide().collect::<Vec<_>>();
         // SAFETY: anchor is a terminated local drive root. OPEN_EXISTING and access rights
@@ -105,7 +148,7 @@ impl Directory {
             CreateFileW(
                 anchor.as_ptr(),
                 access(components.peek().is_none()),
-                SHARE_MODE,
+                share,
                 null(),
                 OPEN_EXISTING,
                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -121,6 +164,7 @@ impl Directory {
         if inspect && !directory.inspectable() {
             return Err(link_root());
         }
+        let mut route = Vec::new();
         while let Some(component) = components.next() {
             if cancellation.is_cancelled() {
                 return Ok(None);
@@ -128,14 +172,22 @@ impl Directory {
             let Component::Normal(name) = component else {
                 return Err(invalid_root());
             };
-            directory = directory
-                .open_child(&wide_component(name)?, components.peek().is_none())?
+            let next = directory
+                .open_child_with_share(&wide_component(name)?, components.peek().is_none(), share)?
                 .ok_or_else(link_root)?;
-            if inspect && !directory.inspectable() {
+            if inspect && !next.inspectable() {
                 return Err(link_root());
             }
+            if pinned {
+                if route.len() == 256 {
+                    return Err(invalid_root());
+                }
+                route.push(directory);
+            }
+            directory = next;
         }
-        Ok(Some(directory))
+        route.push(directory);
+        Ok(Some(route))
     }
 
     pub(crate) fn inspectable(&self) -> bool {
@@ -143,6 +195,49 @@ impl Directory {
     }
 
     pub(crate) fn open_child(&self, name: &[u16], enumerate: bool) -> io::Result<Option<Self>> {
+        self.open_child_with_share(name, enumerate, SHARE_MODE)
+    }
+
+    fn open_child_with_share(
+        &self,
+        name: &[u16],
+        enumerate: bool,
+        share: u32,
+    ) -> io::Result<Option<Self>> {
+        Self::verified_optional(self.open_relative(name, access(enumerate), share, 0)?)
+    }
+
+    fn verified_optional(handle: Option<OwnedHandle>) -> io::Result<Option<Self>> {
+        match handle {
+            Some(handle) => Self::validated(handle),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn read_file(&self, name: &OsStr) -> io::Result<std::fs::File> {
+        let handle = self
+            .open_relative(
+                &wide_component(name)?,
+                FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                FILE_SHARE_READ,
+                FILE_NON_DIRECTORY_FILE,
+            )?
+            .ok_or_else(link_root)?;
+        let file = std::fs::File::from(handle);
+        use std::os::windows::fs::MetadataExt;
+        if file.metadata()?.file_attributes() & (OFFLINE | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(link_root());
+        }
+        Ok(file)
+    }
+
+    fn open_relative(
+        &self,
+        name: &[u16],
+        access: u32,
+        share: u32,
+        options: u32,
+    ) -> io::Result<Option<OwnedHandle>> {
         // A single literal component cannot escape through separators, a stream or '..'.
         if !valid_component(name) {
             return Err(invalid_root());
@@ -169,11 +264,11 @@ impl Directory {
         let code = unsafe {
             NtOpenFile(
                 &mut handle,
-                access(enumerate),
+                access,
                 &attributes,
                 &mut status,
-                SHARE_MODE,
-                FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+                share,
+                options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
             )
         };
         if code == STATUS_REPARSE_POINT_ENCOUNTERED {
@@ -183,10 +278,10 @@ impl Directory {
             return Err(nt_error(code));
         }
         // SAFETY: successful NtOpenFile transferred ownership of the new handle.
-        Self::validated(unsafe { OwnedHandle::from_raw_handle(handle) })
+        Ok(Some(unsafe { OwnedHandle::from_raw_handle(handle) }))
     }
 
-    fn validated(handle: OwnedHandle) -> io::Result<Option<Self>> {
+    pub(crate) fn validated(handle: OwnedHandle) -> io::Result<Option<Self>> {
         let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
         // SAFETY: the owned handle is valid and info is writable for the specified length.
         let success = unsafe {
@@ -215,7 +310,16 @@ impl Directory {
             buffer: None,
             offset: 0,
             end: 0,
+            inventory_ids: false,
         }))
+    }
+
+    pub(crate) fn raw_handle(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.handle.as_raw_handle()
+    }
+
+    pub(crate) fn into_handle(self) -> OwnedHandle {
+        self.handle
     }
 
     pub(crate) fn next(
@@ -228,6 +332,62 @@ impl Directory {
 
     pub(crate) fn next_inspection(&mut self) -> io::Result<Option<Entry>> {
         self.next_with(false, false, true)
+    }
+
+    /// An inventory cursor retains names and storage metadata, including skipped entries.
+    /// A fresh directory handle must be used for each cursor.
+    pub(crate) fn next_inventory(&mut self) -> io::Result<Option<InventoryEntry>> {
+        if self.buffer.is_none() {
+            self.inventory_ids = true;
+        }
+        loop {
+            if self.offset == self.end && !self.refill()? {
+                return Ok(None);
+            }
+            let buffer = self.buffer.as_ref().expect("refill installed the buffer");
+            // SAFETY: refill validated the initialized byte range of the aligned buffer.
+            let data =
+                unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), self.end) };
+            let name_offset = if self.inventory_ids {
+                ID_NAME_OFFSET
+            } else {
+                NAME_OFFSET
+            };
+            let data = &data[self.offset..];
+            let (advance, name) = record_name(data, name_offset)?;
+            self.offset = if advance == 0 {
+                self.end
+            } else {
+                self.offset + advance
+            };
+            if name == [b'.', 0] || name == [b'.', 0, b'.', 0] {
+                continue;
+            }
+            let read_i64 =
+                |offset| i64::from_le_bytes(data[offset..offset + 8].try_into().unwrap());
+            let flags = offset_of!(FILE_FULL_DIR_INFORMATION, FileAttributes);
+            return Ok(Some(InventoryEntry {
+                name: name
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u16::from_le_bytes)
+                    .collect(),
+                attributes: u32::from_le_bytes(data[flags..flags + 4].try_into().unwrap()),
+                logical: read_i64(offset_of!(FILE_FULL_DIR_INFORMATION, EndOfFile)).max(0) as u64,
+                allocated: read_i64(offset_of!(FILE_FULL_DIR_INFORMATION, AllocationSize)).max(0)
+                    as u64,
+                created: read_i64(offset_of!(FILE_FULL_DIR_INFORMATION, CreationTime)),
+                modified: read_i64(offset_of!(FILE_FULL_DIR_INFORMATION, LastWriteTime)),
+                accessed: read_i64(offset_of!(FILE_FULL_DIR_INFORMATION, LastAccessTime)),
+                file_id: if self.inventory_ids {
+                    read_i64(offset_of!(FILE_ID_FULL_DIR_INFORMATION, FileId))
+                } else {
+                    0
+                },
+            }));
+        }
     }
 
     fn next_with(
@@ -317,21 +477,40 @@ impl Directory {
         let mut status = IO_STATUS_BLOCK::default();
         // SAFETY: the owned directory handle is synchronous. The aligned, writable buffer and
         // status block remain live through the query; no APC or completion event is requested.
-        let code = unsafe {
+        let query = |class,
+                     status: &mut IO_STATUS_BLOCK,
+                     buffer: &mut [u64; DIRECTORY_BUFFER_WORDS]| unsafe {
             NtQueryDirectoryFile(
                 self.handle.as_raw_handle(),
                 null_mut(),
                 None,
                 null(),
-                &mut status,
+                status,
                 buffer.as_mut_ptr().cast(),
-                size_of_val(buffer.as_ref()) as u32,
-                FileFullDirectoryInformation,
+                size_of_val(buffer) as u32,
+                class,
                 false,
                 null(),
                 first,
             )
         };
+        let mut code = if self.inventory_ids {
+            query(FileIdFullDirectoryInformation, &mut status, buffer)
+        } else {
+            query(FileFullDirectoryInformation, &mut status, buffer)
+        };
+        if first
+            && self.inventory_ids
+            && matches!(
+                code,
+                windows_sys::Win32::Foundation::STATUS_INVALID_INFO_CLASS
+                    | windows_sys::Win32::Foundation::STATUS_NOT_SUPPORTED
+                    | windows_sys::Win32::Foundation::STATUS_INVALID_PARAMETER
+            )
+        {
+            self.inventory_ids = false;
+            code = query(FileFullDirectoryInformation, &mut status, buffer);
+        }
         if code == STATUS_NO_MORE_FILES || (first && code == STATUS_NO_SUCH_FILE) {
             return Ok(false);
         }
@@ -353,21 +532,9 @@ fn parse_record(
     recognize_disk: bool,
     names: bool,
 ) -> io::Result<(usize, Option<Entry>)> {
-    let header = data.get(..NAME_OFFSET).ok_or_else(invalid_record)?;
-    // The fixed-size fields below all precede FileName in FILE_FULL_DIR_INFORMATION.
+    let (next, name) = record_name(data, NAME_OFFSET)?;
+    let header = &data[..NAME_OFFSET];
     let read = |offset| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
-    let next = read(offset_of!(FILE_FULL_DIR_INFORMATION, NextEntryOffset)) as usize;
-    let length = read(offset_of!(FILE_FULL_DIR_INFORMATION, FileNameLength)) as usize;
-    let record_end = NAME_OFFSET.checked_add(length).ok_or_else(invalid_record)?;
-    if length == 0
-        || !length.is_multiple_of(2)
-        || (next != 0 && (next < record_end || next >= data.len() || !next.is_multiple_of(8)))
-    {
-        return Err(invalid_record());
-    }
-    let name = data
-        .get(NAME_OFFSET..record_end)
-        .ok_or_else(invalid_record)?;
     if name == [b'.', 0] || name == [b'.', 0, b'.', 0] {
         return Ok((next, None));
     }
@@ -389,7 +556,9 @@ fn parse_record(
         let length = i64::from_le_bytes(header[offset..offset + 8].try_into().unwrap());
         u64::try_from(length).map_or(Entry::Invalid, |bytes| {
             if names {
-                return Entry::NamedFile(wide(), bytes);
+                let offset = offset_of!(FILE_FULL_DIR_INFORMATION, LastWriteTime);
+                let modified = i64::from_le_bytes(header[offset..offset + 8].try_into().unwrap());
+                return Entry::NamedFile(wide(), bytes, modified);
             }
             let facts = if collect_evidence {
                 Facts::from_windows_file(name)
@@ -400,6 +569,24 @@ fn parse_record(
         })
     };
     Ok((next, Some(entry)))
+}
+
+fn record_name(data: &[u8], name_offset: usize) -> io::Result<(usize, &[u8])> {
+    let header = data.get(..name_offset).ok_or_else(invalid_record)?;
+    let read = |offset| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
+    let next = read(offset_of!(FILE_FULL_DIR_INFORMATION, NextEntryOffset)) as usize;
+    let length = read(offset_of!(FILE_FULL_DIR_INFORMATION, FileNameLength)) as usize;
+    let record_end = name_offset.checked_add(length).ok_or_else(invalid_record)?;
+    if length == 0
+        || !length.is_multiple_of(2)
+        || (next != 0 && (next < record_end || next >= data.len() || !next.is_multiple_of(8)))
+    {
+        return Err(invalid_record());
+    }
+    let name = data
+        .get(name_offset..record_end)
+        .ok_or_else(invalid_record)?;
+    Ok((next, name))
 }
 
 fn disk_image(name: &[u8]) -> bool {

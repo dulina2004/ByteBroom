@@ -1,0 +1,291 @@
+import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Button, ButtonTone } from "../components/button.slint";
+import { Divider, PanelHeading, SecondaryText } from "../components/panel.slint";
+import { AnalysisTile, Treemap } from "../components/treemap.slint";
+import { Theme } from "../theme.slint";
+
+export struct InventoryDrive { label: string, checked: bool, supported: bool }
+export struct InventoryRow { name: string, category: string, allocated: string, logical: string, folder: bool }
+
+export enum InventoryAction {
+    refresh, all, choose, start, analyze, pause, cancel, select, enter, up, roots,
+    previous, next, open, copy, exclude, rescan, project, duplicates, save, clear-exclusions, clear-history,
+    add-to-cart, remove-from-cart, prepare-cart, discard-plan, execute-cart, system-settings
+}
+
+export global Deep {
+    in property <bool> available;
+    in property <bool> busy;
+    in property <bool> fast-snapshot;
+    in property <bool> working;
+    in property <bool> paused;
+    in property <bool> hashing;
+    in property <bool> loading;
+    in property <bool> close-pending;
+    in property <bool> more;
+    in property <bool> previous;
+    in property <bool> can-enter;
+    in property <bool> can-up;
+    in property <bool> can-project;
+    in property <bool> can-rescan;
+    in property <bool> is-path;
+    in property <bool> can-add;
+    in property <bool> plan-ready;
+    in-out property <bool> acknowledged;
+    in property <string> plan-summary;
+    in property <[string]> cart;
+    in property <int> selected: -1;
+    in property <int> mode;
+    in property <int> order;
+    in property <string> location;
+    in property <string> scope;
+    in property <string> summary;
+    in property <string> last-scan: "No deep scans recorded.";
+    in property <string> progress;
+    in property <string> notice;
+    in property <string> details;
+    in property <string> page;
+    in-out property <string> filter;
+    in-out property <string> retain: "3";
+    in-out property <string> large: "256";
+    in-out property <bool> dark;
+    in property <string> exclusions;
+    in property <[InventoryDrive]> drives;
+    in property <[InventoryRow]> rows;
+    in property <[AnalysisTile]> tiles;
+
+    callback action(InventoryAction, int);
+    callback set-drive(int, bool);
+    callback query(int, int, string);
+}
+
+component Cell inherits Text {
+    color: Theme.text;
+    vertical-alignment: center;
+    overflow: elide;
+    min-width: 0px;
+    font-size: 13px;
+}
+
+export component InventoryPage inherits VerticalLayout {
+    in property <bool> blocked;
+    in property <bool> can-elevate;
+    callback request-elevation();
+    private property <bool> settings-open;
+    private property <bool> clear-armed;
+    private property <bool> show-map;
+    spacing: 10px;
+
+    if !Deep.available: SecondaryText { text: "Deep Scan and the persistent inventory are available on Windows."; }
+    if Deep.available: VerticalLayout {
+        spacing: 10px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Button { text: "Select all"; enabled: !root.blocked && !Deep.busy; clicked => { Deep.action(InventoryAction.all, 0); } }
+            Button { text: "Choose folder…"; enabled: !root.blocked && !Deep.busy; clicked => { Deep.action(InventoryAction.choose, 0); } }
+            if !Deep.working: Button { text: "Fast Scan"; enabled: !root.blocked && !Deep.busy; clicked => { Deep.action(InventoryAction.start, 1); } }
+            if Deep.fast-snapshot && !Deep.working: Button { text: "Analyze snapshot"; enabled: !root.blocked && !Deep.busy; clicked => { Deep.action(InventoryAction.analyze, 0); } }
+            Button { text: "Deep Scan"; tone: ButtonTone.primary; enabled: !root.blocked && !Deep.busy; clicked => { Deep.action(InventoryAction.start, 0); } }
+            if Deep.working && !Deep.hashing: Button { text: Deep.paused ? "Resume" : "Pause"; clicked => { Deep.action(InventoryAction.pause, 0); } }
+            if Deep.working: Button { text: "Cancel"; clicked => { Deep.action(InventoryAction.cancel, 0); } }
+            Button { text: root.settings-open ? "Hide inventory settings" : "Inventory settings"; clicked => { root.settings-open = !root.settings-open; } }
+        }
+        ScrollView {
+            height: Deep.drives.length > 4 ? 68px : 38px;
+            horizontal-scrollbar-policy: as-needed;
+            vertical-scrollbar-policy: always-off;
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                for drive[index] in Deep.drives: CheckBox {
+                    text: drive.label;
+                    checked: drive.checked;
+                    enabled: drive.supported && !root.blocked && !Deep.busy;
+                    toggled => { Deep.set-drive(index, self.checked); }
+                }
+            }
+        }
+        if Deep.scope != "": SecondaryText { text: Deep.scope; wrap: word-wrap; }
+        if root.can-elevate: HorizontalLayout {
+            alignment: start;
+            Button { text: "Restart as administrator…"; enabled: !root.blocked && !Deep.busy; clicked => { root.request-elevation(); } }
+        }
+        if Deep.progress != "": SecondaryText {
+            text: Deep.progress;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+        if Deep.notice != "": SecondaryText { text: Deep.notice; wrap: word-wrap; }
+        if root.settings-open: VerticalLayout {
+            spacing: 6px;
+            Divider {}
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Cell { text: "Snapshots to retain"; }
+                LineEdit { text <=> Deep.retain; enabled: !Deep.busy; width: 48px; accessible-label: "Snapshots to retain"; }
+                Cell { text: "Large item threshold (MiB)"; }
+                LineEdit { text <=> Deep.large; enabled: !Deep.busy; width: 80px; accessible-label: "Large item threshold in MiB"; }
+                CheckBox { text: "Dark theme"; checked <=> Deep.dark; enabled: !Deep.busy; }
+                Button { text: "Save settings"; enabled: !Deep.busy; clicked => { Deep.action(InventoryAction.save, 0); } }
+            }
+            SecondaryText { text: Deep.exclusions; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 6px;
+                Button { text: "Clear exclusions"; enabled: !Deep.busy && Deep.exclusions != ""; clicked => { Deep.action(InventoryAction.clear-exclusions, 0); } }
+                Button { text: root.clear-armed ? "Confirm clear scan inventory" : "Clear scan history…";
+                    enabled: !Deep.busy;
+                    clicked => {
+                        if root.clear-armed {
+                            Deep.action(InventoryAction.clear-history, 0);
+                            root.clear-armed = false;
+                        } else { root.clear-armed = true; }
+                    }
+                }
+                if root.clear-armed: Button { text: "Keep history"; clicked => { root.clear-armed = false; } }
+            }
+            Divider {}
+        }
+        SecondaryText { text: Deep.summary; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            ComboBox {
+                width: 172px;
+                model: ["Storage explorer", "Large files", "Unknown storage", "Recommendations", "Scan coverage",
+                    "Storage history", "System storage", "Application leftovers", "Developer artifacts", "Categories",
+                    "Duplicate matches", "Cleanup history", "Installed applications"];
+                current-index: Deep.mode;
+                selected => { Deep.query(self.current-index, Deep.order, Deep.filter); }
+            }
+            search := LineEdit {
+                text <=> Deep.filter;
+                placeholder-text: "Search indexed paths";
+                accessible-label: "Search indexed paths";
+                horizontal-stretch: 1;
+                accepted => { Deep.query(Deep.mode, Deep.order, self.text); }
+            }
+            Button { text: "Search"; clicked => { Deep.query(Deep.mode, Deep.order, search.text); } }
+            ComboBox {
+                width: 138px;
+                model: ["Allocated size", "Name", "Modified", "Logical size"];
+                current-index: Deep.order;
+                selected => { Deep.query(Deep.mode, self.current-index, Deep.filter); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Button { text: "Locations"; enabled: Deep.can-up || Deep.mode != 0 || Deep.filter != ""; clicked => { Deep.action(InventoryAction.roots, 0); } }
+            Button { text: "Up"; enabled: Deep.can-up; clicked => { Deep.action(InventoryAction.up, 0); } }
+            Cell { text: Deep.location; horizontal-stretch: 1; }
+            if Deep.mode == 0: CheckBox { text: "Treemap"; checked <=> root.show-map; }
+            Button { text: "Refresh"; enabled: !Deep.loading; clicked => { Deep.action(InventoryAction.refresh, 0); } }
+        }
+        if Deep.mode == 6: HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Button { text: "Windows Storage settings"; enabled: !Deep.busy; clicked => { Deep.action(InventoryAction.system-settings, 0); } }
+            SecondaryText { text: "Review supported Windows cleanup options."; vertical-alignment: center; }
+        }
+        if root.show-map && Deep.mode == 0 && Deep.tiles.length > 0: VerticalLayout {
+            SecondaryText { text: "Allocated storage on this page"; }
+            Treemap { height: 160px; tiles: Deep.tiles; selected: Deep.selected; choose(index) => { Deep.action(InventoryAction.select, index); } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Cell { text: "Name"; horizontal-stretch: 2; }
+            Cell { text: "Category"; width: 165px; }
+            Cell { text: "Allocated"; width: 92px; }
+            Cell { text: "Logical"; width: 92px; }
+        }
+        Divider {}
+        if Deep.rows.length == 0: SecondaryText { text: Deep.loading ? "Loading indexed rows…" : "No entries in this view."; }
+        if Deep.rows.length > 0: ScrollView {
+            height: min(300px, Deep.rows.length * 32px);
+            horizontal-scrollbar-policy: always-off;
+            VerticalLayout {
+                spacing: 0px;
+                for row[index] in Deep.rows: Rectangle {
+                    height: 32px;
+                    background: Deep.selected == index ? Theme.selected : mod(index, 2) == 0 ? Theme.surface : Theme.raised;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button {
+                            text: (row.folder ? "▸  " : "") + row.name;
+                            tone: ButtonTone.quiet;
+                            horizontal-stretch: 2;
+                            min-width: 0px;
+                            clicked => { Deep.action(InventoryAction.select, index); }
+                        }
+                        Cell { text: row.category; width: 165px; }
+                        Cell { text: row.allocated; width: 92px; }
+                        Cell { text: row.logical; width: 92px; }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Button { text: "Previous"; enabled: Deep.previous && !Deep.loading; clicked => { Deep.action(InventoryAction.previous, 0); } }
+            Cell { text: Deep.page; }
+            Button { text: "Next"; enabled: Deep.more && !Deep.loading; clicked => { Deep.action(InventoryAction.next, 0); } }
+        }
+        if Deep.details != "": VerticalLayout {
+            spacing: 6px;
+            Divider {}
+            PanelHeading { text: "Selected item"; }
+            SecondaryText { text: Deep.details; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 5px;
+                alignment: start;
+                if Deep.can-enter: Button { text: Deep.mode == 5 ? "Open snapshot" : "Inspect contents"; clicked => { Deep.action(InventoryAction.enter, 0); } }
+                if Deep.is-path: Button { text: "Explorer"; enabled: !Deep.busy; clicked => { Deep.action(InventoryAction.open, 0); } }
+                if Deep.is-path: Button { text: "Copy path"; enabled: !Deep.busy; clicked => { Deep.action(InventoryAction.copy, 0); } }
+                if Deep.is-path: Button { text: "Exclude"; enabled: !Deep.busy; clicked => { Deep.action(InventoryAction.exclude, 0); } }
+                if Deep.can-rescan: Button { text: "Rescan"; enabled: !Deep.busy && !root.blocked; clicked => { Deep.action(InventoryAction.rescan, 0); } }
+                if Deep.can-project: Button { text: "Review project cleanup"; enabled: !Deep.busy && !root.blocked; clicked => { Deep.action(InventoryAction.project, 0); } }
+                if Deep.can-add: Button { text: "Add file to cart"; enabled: !Deep.busy && !root.blocked; clicked => { Deep.action(InventoryAction.add-to-cart, 0); } }
+            }
+            if Deep.is-path && Deep.can-enter: HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Button { text: "Find duplicates"; enabled: !Deep.busy && !root.blocked;
+                    clicked => { Deep.action(InventoryAction.duplicates, 0); } }
+                SecondaryText { text: "Reads eligible files of at least 1 MiB in the selected folder."; vertical-alignment: center; }
+            }
+        }
+        if Deep.cart.length > 0: VerticalLayout {
+            spacing: 6px;
+            Divider {}
+            PanelHeading { text: "Cleanup cart · " + Deep.cart.length + " files"; }
+            SecondaryText { text: "Supported single files in Windows personal folders can be reviewed for permanent removal."; wrap: word-wrap; }
+            for path[index] in Deep.cart: HorizontalLayout {
+                spacing: 6px;
+                Cell { text: path; horizontal-stretch: 1; }
+                Button { text: "Remove"; enabled: !Deep.busy; clicked => { Deep.action(InventoryAction.remove-from-cart, index); } }
+            }
+            if !Deep.plan-ready: HorizontalLayout {
+                alignment: start;
+                Button { text: "Review exact paths and sizes…"; enabled: !Deep.busy && !root.blocked; clicked => { Deep.action(InventoryAction.prepare-cart, 0); } }
+            }
+            if Deep.plan-ready: VerticalLayout {
+                spacing: 6px;
+                PanelHeading { text: "Confirm permanent deletion"; }
+                SecondaryText { text: Deep.plan-summary; wrap: word-wrap; }
+                CheckBox { text: "Permanently delete these files without sending them to the Recycle Bin"; checked <=> Deep.acknowledged; enabled: !Deep.busy; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Button { text: "Cancel review"; enabled: !Deep.busy; clicked => { Deep.action(InventoryAction.discard-plan, 0); } }
+                    Button { text: "Permanently delete"; tone: ButtonTone.danger;
+                        enabled: Deep.acknowledged && !Deep.busy && !root.blocked;
+                        clicked => { Deep.action(InventoryAction.execute-cart, 0); } }
+                }
+            }
+        }
+    }
+}
+

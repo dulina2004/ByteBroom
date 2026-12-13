@@ -1,0 +1,85 @@
+import { Theme } from "../theme.slint";
+
+export enum ButtonTone { normal, primary, quiet, danger }
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <ButtonTone> tone: ButtonTone.normal;
+    in property <bool> selected;
+    callback clicked();
+
+    private property <bool> primary: root.tone == ButtonTone.primary;
+    private property <bool> danger: root.tone == ButtonTone.danger;
+    private property <bool> quiet: root.tone == ButtonTone.quiet;
+    private property <bool> active: pointer.has-hover || pointer.pressed;
+
+    min-width: button-label.preferred-width + 26px;
+    min-height: 34px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 9px;
+    border-width: keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus ? Theme.accent : root.primary || root.danger || root.quiet
+        ? transparent : root.enabled ? Theme.control-stroke : Theme.stroke;
+    background: !root.enabled ? (root.quiet ? transparent : Theme.raised)
+        : root.danger ? (root.active ? Theme.danger-hover : Theme.danger)
+        : root.primary ? (root.active ? Theme.accent-hover : Theme.accent)
+        : root.selected ? Theme.selected
+        : root.active ? Theme.raised : root.quiet ? transparent : Theme.surface;
+    forward-focus: keys;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        if root.enabled { root.clicked(); }
+    }
+
+    if keys.has-focus && (root.primary || root.danger): Rectangle {
+        x: 3px;
+        y: 3px;
+        width: max(0px, parent.width - 6px);
+        height: max(0px, parent.height - 6px);
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.surface;
+    }
+
+    button-label := Text {
+        x: 12px;
+        width: max(0px, parent.width - 24px);
+        height: parent.height;
+        text: root.text;
+        color: !root.enabled ? Theme.secondary : root.primary || root.danger ? Theme.surface : Theme.text;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    keys := FocusScope {
+        x: 0px;
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                if !event.repeat { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    pointer := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            keys.focus();
+            root.clicked();
+        }
+    }
+}

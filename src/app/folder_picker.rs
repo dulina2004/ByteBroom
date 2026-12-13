@@ -1,12 +1,9 @@
-use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, ptr::null};
+use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::ComponentHandle;
 use windows_sys::Win32::{
-    System::Com::{
-        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
-        CoUninitialize,
-    },
+    System::Com::CoTaskMemFree,
     UI::Shell::{
         BIF_EDITBOX, BIF_NONEWFOLDERBUTTON, BIF_NOTRANSLATETARGETS, BIF_RETURNONLYFSDIRS,
         BROWSEINFOW, GPFIDL_DEFAULT, SHBrowseForFolderW, SHGetPathFromIDListEx,
@@ -24,19 +21,8 @@ pub(super) fn owner(window: &AppWindow) -> Result<isize, String> {
 }
 
 pub(super) fn choose(owner: isize) -> Result<Option<PathBuf>, String> {
-    // SAFETY: this runs on a dedicated STA thread. The guard balances COM initialization.
-    let status = unsafe {
-        CoInitializeEx(
-            null(),
-            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
-        )
-    };
-    if status < 0 {
-        return Err(format!(
-            "Windows could not initialize the folder picker (0x{status:08X})."
-        ));
-    }
-    let _apartment = Apartment;
+    let _apartment =
+        crate::windows_desktop::Apartment::enter().map_err(|error| error.to_string())?;
 
     let title = "Choose a folder for a read-only scan.\0"
         .encode_utf16()
@@ -75,13 +61,4 @@ pub(super) fn choose(owner: isize) -> Result<Option<PathBuf>, String> {
         return Err("The selected item does not have a usable filesystem path.".into());
     }
     Ok(Some(PathBuf::from(OsString::from_wide(&path[..end]))))
-}
-
-struct Apartment;
-
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        // SAFETY: the guard was created after COM initialized on this same thread.
-        unsafe { CoUninitialize() };
-    }
 }

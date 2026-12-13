@@ -1,9 +1,12 @@
-import { Button } from "std-widgets.slint";
+import { Button, ButtonTone } from "../components/button.slint";
+import { FileAction, FileActions } from "../components/file-actions.slint";
 import { Theme } from "../theme.slint";
 import { Glyph, Icon } from "../components/icon.slint";
-import { EmptyState, Panel, PanelHeading, SecondaryText } from "../components/panel.slint";
+import { Divider, EmptyState, Panel, PanelHeading, SecondaryText, SectionLabel } from "../components/panel.slint";
 
 export struct DriveCardData {
+    filesystem: string,
+    scan-supported: bool,
     letter: string,
     name: string,
     kind: string,
@@ -14,62 +17,167 @@ export struct DriveCardData {
     used-ratio: float,
 }
 
-component MetricCard inherits Panel {
-    in property <Glyph> glyph;
-    in property <string> label;
-    in property <string> value;
-    in property <color> ink: Theme.accent;
-    min-width: 130px;
-    height: 122px;
-    horizontal-stretch: 1;
+component CapacityGauge inherits Rectangle {
+    in property <string> usage;
+    in property <float> ratio;
+    width: 144px;
+    height: 144px;
+    accessible-role: text;
+    accessible-label: root.usage;
 
-    VerticalLayout {
-        padding: 15px;
-        spacing: 7px;
-        alignment: start;
-        Rectangle {
-            width: 28px;
-            height: 28px;
-            border-radius: 7px;
-            background: Theme.raised;
-            Icon { glyph: root.glyph; ink: root.ink; size: 16px; }
-        }
-        Text { text: root.label; color: Theme.secondary; font-size: 12px; }
-        Text { text: root.value; color: root.ink; font-size: 25px; font-weight: 700; }
+    // Each mark represents 1/48 of the listed capacity.
+    for mark in 48: Rectangle {
+        private property <angle> angle: mark * 7.5deg;
+        x: 69px + 62px * sin(self.angle);
+        y: 69px - 62px * cos(self.angle);
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: mark + 0.5 <= root.ratio * 48 ? Theme.used : Theme.free;
+    }
+    Text {
+        text: root.usage;
+        color: Theme.text;
+        font-size: 17px;
+        font-weight: 650;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
     }
 }
 
 component DriveValue inherits VerticalLayout {
     in property <string> label;
     in property <string> value;
-    in property <color> ink: Theme.text;
     horizontal-stretch: 1;
     spacing: 3px;
-    Text { text: root.label; color: Theme.secondary; font-size: 12px; }
-    Text { text: root.value; color: root.ink; font-size: 15px; font-weight: 650; }
+    SectionLabel { text: root.label; }
+    Text { text: root.value; color: Theme.text; font-size: 15px; font-weight: 650; }
+}
+
+component CapacityOverview inherits Panel {
+    in property <string> total;
+    in property <string> used;
+    in property <string> free;
+    in property <string> usage;
+    in property <float> ratio;
+    preferred-width: 456px;
+    horizontal-stretch: 2;
+    border-radius: 18px;
+
+    HorizontalLayout {
+        padding: 20px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 14px;
+            VerticalLayout {
+                spacing: 2px;
+                SectionLabel { text: "Available space"; }
+                Text {
+                    text: root.free;
+                    color: Theme.text;
+                    font-size: 37px;
+                    font-weight: 700;
+                }
+            }
+            Divider {}
+            HorizontalLayout {
+                spacing: 14px;
+                DriveValue { label: "Used"; value: root.used; }
+                DriveValue { label: "Total capacity"; value: root.total; }
+            }
+        }
+        if root.usage != "": VerticalLayout {
+            alignment: center;
+            CapacityGauge { usage: root.usage; ratio: root.ratio; }
+        }
+    }
+}
+
+component ScanWorkspace inherits Panel {
+    in property <string> last-scan;
+    in property <bool> can-pick-folder;
+    in property <bool> deep-available;
+    callback open-deep-scan();
+    callback pick-folder();
+    background: Theme.scan-surface;
+    min-width: 234px;
+    preferred-width: 300px;
+    horizontal-stretch: 1;
+    border-radius: 18px;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 9px;
+            Rectangle {
+                width: 30px;
+                height: 30px;
+                border-radius: 9px;
+                background: Theme.selected;
+                Icon { x: 6px; y: 6px; glyph: Glyph.scan; ink: Theme.accent; }
+            }
+            PanelHeading {
+                text: "Scan storage";
+                font-size: 19px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+        SecondaryText {
+            text: "Find large files across a drive or inspect a project folder.";
+        }
+        Rectangle { vertical-stretch: 1; }
+        FlexboxLayout {
+            spacing: 6px;
+            Button {
+                text: "Deep Scan";
+                tone: ButtonTone.primary;
+                enabled: root.deep-available;
+                clicked => { root.open-deep-scan(); }
+            }
+            Button {
+                text: "Scan a folder…";
+                enabled: root.can-pick-folder;
+                clicked => { root.pick-folder(); }
+            }
+        }
+        if root.last-scan != "": HorizontalLayout {
+            spacing: 6px;
+            Icon { glyph: Glyph.clock; ink: Theme.secondary; size: 15px; }
+            SecondaryText {
+                text: root.last-scan;
+                font-size: 12px;
+                horizontal-stretch: 1;
+            }
+        }
+    }
 }
 
 component DriveCard inherits Panel {
+    in property <bool> actions-enabled;
+    callback file-action(FileAction);
     in property <DriveCardData> drive;
     in property <bool> scan-enabled;
     in property <string> analysis-status;
     callback scan();
-    min-width: 265px;
-    height: 224px;
+    min-width: 260px;
     horizontal-stretch: 1;
     private property <color> usage-ink: root.drive.used-ratio >= 0.9 ? Theme.warning : Theme.used;
 
     VerticalLayout {
-        padding: 17px;
-        spacing: 14px;
-        alignment: start;
+        padding: 16px;
+        spacing: 12px;
 
         HorizontalLayout {
             spacing: 10px;
             Rectangle {
-                width: 38px;
-                height: 36px;
-                border-radius: 8px;
+                width: 40px;
+                height: 40px;
+                border-radius: 10px;
                 background: Theme.selected;
                 Text {
                     text: root.drive.letter;
@@ -92,10 +200,12 @@ component DriveCard inherits Panel {
                     overflow: elide;
                     min-width: 0px;
                 }
-                if root.drive.name != "": Text {
-                    text: root.drive.kind;
+                if root.drive.name != "" || root.drive.filesystem != "": Text {
+                    text: root.drive.name == "" ? root.drive.filesystem :
+                        root.drive.kind + (root.drive.filesystem != "" ? " · " + root.drive.filesystem : "");
                     color: Theme.secondary;
                     font-size: 12px;
+                    overflow: elide;
                 }
             }
             Text {
@@ -108,14 +218,15 @@ component DriveCard inherits Panel {
         }
 
         Rectangle {
-            height: 10px;
-            border-radius: 5px;
+            height: 6px;
+            border-radius: 3px;
             background: Theme.free;
             clip: true;
 
             Rectangle {
                 x: 0;
                 width: parent.width * root.drive.used-ratio;
+                border-radius: 3px;
                 background: root.usage-ink;
             }
         }
@@ -126,22 +237,26 @@ component DriveCard inherits Panel {
             DriveValue { label: "Used"; value: root.drive.used; }
             DriveValue { label: "Free"; value: root.drive.free; }
         }
+        if root.analysis-status != "" || root.drive.used-ratio >= 0.9: SecondaryText {
+            text: root.analysis-status != "" ? root.analysis-status :
+                root.drive.used-ratio >= 0.97 ? "Very low available space" : "Low available space";
+            color: root.drive.used-ratio >= 0.9 ? Theme.warning : Theme.secondary;
+        }
+        Rectangle { vertical-stretch: 1; max-height: 46px; }
+        Divider {}
         HorizontalLayout {
-            alignment: end;
             spacing: 8px;
-            SecondaryText {
-                text: root.analysis-status != "" ? root.analysis-status :
-                    root.drive.used-ratio >= 0.97 ? "Very low available space" :
-                    root.drive.used-ratio >= 0.9 ? "Low available space" : "";
-                horizontal-stretch: 1;
-                vertical-alignment: center;
+            FileActions {
+                enabled: root.actions-enabled;
+                reveal: false;
+                copy: false;
+                action(kind) => { root.file-action(kind); }
             }
+            Rectangle { horizontal-stretch: 1; }
             Button {
-                text: "Analyze";
+                text: "Analyze drive";
                 accessible-label: "Scan drive " + root.drive.letter;
                 enabled: root.scan-enabled;
-                height: 30px;
-                min-width: 68px;
                 clicked => { root.scan(); }
             }
         }
@@ -149,45 +264,66 @@ component DriveCard inherits Panel {
 }
 
 export component DashboardPage inherits VerticalLayout {
+    in property <bool> actions-enabled;
+    callback file-action(int, FileAction);
     in property <[DriveCardData]> drives;
     in property <string> total-space;
     in property <string> used-space;
     in property <string> free-space;
+    in property <string> used-percentage;
+    in property <float> aggregate-ratio;
     in property <bool> loading;
     in property <string> error;
     in property <string> notice;
     in property <bool> scan-enabled;
+    in property <bool> deep-available;
+    in property <string> last-scan;
     in property <string> last-analyzed-drive;
     in property <string> last-drive-analysis;
     callback scan-drive(string);
+    callback open-deep-scan();
+    callback pick-folder();
+    callback refresh();
     private property <bool> has-drives: root.drives.length > 0;
     spacing: 20px;
     alignment: start;
 
-    if root.has-drives: VerticalLayout {
-        spacing: 12px;
-        PanelHeading { text: "Storage overview"; }
-        HorizontalLayout {
-            spacing: 12px;
-            MetricCard { glyph: Glyph.drive; label: "Listed drive capacity"; value: root.total-space; ink: Theme.text; }
-            MetricCard { glyph: Glyph.used; label: "Used space"; value: root.used-space; }
-            MetricCard { glyph: Glyph.free; label: "Free space"; value: root.free-space; ink: Theme.text; }
+    HorizontalLayout {
+        spacing: 14px;
+        if root.has-drives: CapacityOverview {
+            total: root.total-space;
+            used: root.used-space;
+            free: root.free-space;
+            usage: root.used-percentage;
+            ratio: root.aggregate-ratio;
+        }
+        ScanWorkspace {
+            last-scan: root.last-scan;
+            can-pick-folder: root.scan-enabled;
+            deep-available: root.deep-available;
+            open-deep-scan => { root.open-deep-scan(); }
+            pick-folder => { root.pick-folder(); }
         }
     }
 
     if root.has-drives: VerticalLayout {
         spacing: 12px;
-        PanelHeading { text: "Drives"; }
+        HorizontalLayout {
+            PanelHeading { text: "Drives"; horizontal-stretch: 1; }
+            SectionLabel { text: root.drives.length + (root.drives.length == 1 ? " drive" : " drives"); vertical-alignment: center; }
+        }
         if root.loading: SecondaryText { text: "Refreshing drive information…"; }
         if root.notice != "": SecondaryText {
             text: root.notice;
             color: Theme.warning;
         }
         FlexboxLayout {
-            spacing: 12px;
+            spacing: 14px;
             alignment: stretch;
-            for drive in root.drives: DriveCard {
+            for drive[index] in root.drives: DriveCard {
                 drive: drive;
+                actions-enabled: root.actions-enabled;
+                file-action(kind) => { root.file-action(index, kind); }
                 scan-enabled: root.scan-enabled;
                 analysis-status: drive.letter == root.last-analyzed-drive ? root.last-drive-analysis : "";
                 scan => { root.scan-drive(drive.letter); }
@@ -203,10 +339,14 @@ export component DashboardPage inherits VerticalLayout {
         glyph: Glyph.drive;
         title: "Couldn’t load drive information";
         detail: root.error;
+        action: "Retry";
+        activated => { root.refresh(); }
     }
     if !root.loading && root.error == "" && !root.has-drives: EmptyState {
         glyph: Glyph.drive;
         title: "No drives found";
-        detail: "Connect a drive and select Refresh.";
+        detail: "Connect a drive, then refresh the list.";
+        action: "Refresh drives";
+        activated => { root.refresh(); }
     }
 }

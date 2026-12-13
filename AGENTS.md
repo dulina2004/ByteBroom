@@ -18,7 +18,9 @@ Keep filesystem work off the UI thread. Process large trees incrementally with b
 
 Keep scanning read-only. Treat input paths as untrusted. Skip symlinks and Windows junctions by default, and surface permission failures gracefully. Folder names alone never establish deletion safety. Never automatically request administrator privileges. Obtain explicit approval for destructive operations and before adding destructive behavior. Use generated fixtures in temporary test directories for filesystem tests and never delete actual user files.
 
-Cleanup previews and analysis must remain read-only. Keep any future removal calls inside an approved cleanup execution backend. Require explicit, single-use approval of the exact validated plan. Feature 06 currently ships preview only.
+Scanning, detection, analysis, and cleanup previews remain read-only. Only the authorized execution path in `src/cleanup/` may remove analyzed files. Require explicit, single-use approval of the exact plan and revalidate pinned objects before removal. Reject ambiguous targets and keep protected resources outside execution. Test removal only in disposable, test-owned fixtures.
+
+Run as Administrator is an explicit, idle-state Windows UAC relaunch of the current executable. Start a fresh session and reapply the same cleanup policy. Keep native desktop actions behind backend-controlled resource IDs and test Explorer actions on fixtures.
 
 ## Verification and Reviews
 

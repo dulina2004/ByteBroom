@@ -27,8 +27,8 @@ pub(super) fn validate(
     let _error_mode = ErrorMode::suppress_dialogs().map_err(|_| Rejection::Inaccessible)?;
     let root_id = scope.identity.as_ref().ok_or(Rejection::Scope)?;
     let target_id = item.identity.as_ref().ok_or(Rejection::Scope)?;
-    let project_id = item.project_identity.as_ref().ok_or(Rejection::Scope)?;
     let rule = item.rule.ok_or(Rejection::Evidence)?;
+    let project_id = owner_identity(scope, item, rule).ok_or(Rejection::Scope)?;
     if !policy::strict_child(&target_id.2, &root_id.2)
         || !project_id.2.starts_with(&root_id.2)
         || !policy::strict_child(&target_id.2, &project_id.2)
@@ -38,21 +38,55 @@ pub(super) fn validate(
     {
         return Err(Rejection::Scope);
     }
-    if policy::protected_path(&item.path) || policy::protected_path(&target_id.2) {
+    if policy::protected_target(&item.path, scope.global)
+        || policy::protected_target(&target_id.2, scope.global)
+    {
         return Err(Rejection::Protected);
     }
 
     let _scope = checked_open(&scope.path, root_id, stop)?;
-    let owner = checked_open(&item.project, project_id, stop)?;
-    check_marker(owner, rule, stop)?;
+    let mut owner = checked_open(&item.project, project_id, stop)?;
+    check_marker(&mut owner, rule, stop)?;
     let target = checked_open(&item.path, target_id, stop)?;
     inspect(target, item, rule, stop)?;
     // Re-open from the current namespace after enumeration. This is a stale
     // preview check, not a promise that handles or the subtree are frozen.
     checked_open(&scope.path, root_id, stop)?;
-    check_marker(checked_open(&item.project, project_id, stop)?, rule, stop)?;
+    check_marker(
+        &mut checked_open(&item.project, project_id, stop)?,
+        rule,
+        stop,
+    )?;
     checked_open(&item.path, target_id, stop)?;
     Ok(())
+}
+
+pub(super) fn scope_identity(path: &Path, stop: &Cancellation) -> Result<ScopeIdentity, Rejection> {
+    let directory = Directory::open_inspection(path, stop)
+        .map_err(open_error)?
+        .ok_or(Rejection::Cancelled)?;
+    let (volume, file, canonical) = directory.identity().map_err(open_error)?;
+    if file == [0; 16] {
+        return Err(Rejection::Inaccessible);
+    }
+    Ok(ScopeIdentity(volume, file, canonical))
+}
+
+pub(super) fn owner_identity<'a>(
+    scope: &'a Scope,
+    item: &'a Candidate,
+    rule: Rule,
+) -> Option<&'a ScopeIdentity> {
+    match scope.global {
+        true if item.path.parent() == Some(scope.path.as_path())
+            && scope.path == item.project
+            && rule.global_path(&item.path) =>
+        {
+            scope.identity.as_ref()
+        }
+        false if !rule.global_cache() => item.project_identity.as_ref(),
+        _ => None,
+    }
 }
 
 fn checked_open(
@@ -76,11 +110,18 @@ fn checked_open(
     Ok(directory)
 }
 
-fn check_marker(mut project: Directory, rule: Rule, stop: &Cancellation) -> Result<(), Rejection> {
+pub(super) fn check_marker(
+    project: &mut Directory,
+    rule: Rule,
+    stop: &Cancellation,
+) -> Result<(), Rejection> {
+    if rule == Rule::NpmDownload {
+        return Ok(());
+    }
     for _ in 0..20_000 {
         checkpoint(stop)?;
         match project.next_inspection().map_err(read_error)? {
-            Some(Entry::NamedFile(name, _))
+            Some(Entry::NamedFile(name, ..))
                 if decode(&name).is_ok_and(|name| rule.markers().contains(&name.as_str())) =>
             {
                 return Ok(());
@@ -131,7 +172,7 @@ fn inspect(
                 directories += 1;
                 stack.push(child);
             }
-            Some(Entry::NamedFile(name, size)) => {
+            Some(Entry::NamedFile(name, size, _)) => {
                 let name = decode(&name)?;
                 if policy::protected_entry(rule, &name, false) {
                     return Err(Rejection::Protected);
@@ -178,13 +219,17 @@ fn decode(name: &[u16]) -> Result<String, Rejection> {
 }
 
 fn open_error(error: io::Error) -> Rejection {
+    if matches!(error.raw_os_error(), Some(32 | 33)) {
+        return Rejection::InUse;
+    }
     match error.kind() {
         io::ErrorKind::NotFound => Rejection::Missing,
+        io::ErrorKind::PermissionDenied => Rejection::Permission,
         io::ErrorKind::InvalidInput => Rejection::Reparse,
         _ => Rejection::Inaccessible,
     }
 }
 
-fn read_error(_: io::Error) -> Rejection {
-    Rejection::Inaccessible
+fn read_error(error: io::Error) -> Rejection {
+    open_error(error)
 }

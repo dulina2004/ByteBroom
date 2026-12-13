@@ -10,7 +10,7 @@ export component Treemap inherits Rectangle {
     callback choose(int);
     callback viewport(float, float);
     height: 300px;
-    background: Theme.sidebar;
+    background: Theme.raised;
     border-radius: 8px;
     clip: true;
     changed width => { root.viewport(self.width / 1px, self.height / 1px); }
@@ -33,7 +33,7 @@ export component Treemap inherits Rectangle {
             width: max(0px, parent.width - 2px);
             height: max(0px, parent.height - 2px);
             border-radius: 5px;
-            border-width: root.selected == tile.id ? 2px : 0px;
+            border-width: root.selected == tile.id ? 2px : pointer.has-hover ? 1px : 0px;
             border-color: Theme.accent;
             clip: true;
             background: tile.tone == 0 ? Theme.chart-blue : tile.tone == 1 ? Theme.chart-green :
@@ -48,7 +48,8 @@ export component Treemap inherits Rectangle {
                 Text { text: tile.size; color: Theme.text; font-size: 12px; overflow: elide; min-width: 0px; }
             }
         }
-        TouchArea {
+        pointer := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
             clicked => { root.choose(tile.id); }
         }
     }

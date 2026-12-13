@@ -34,6 +34,8 @@ pub(super) const VARIABLES: &[&str] = &[
     "ANDROID_AVD_HOME",
     "ANDROID_EMULATOR_HOME",
     "ANDROID_USER_HOME",
+    "ARDUINO_DIRECTORIES_DOWNLOADS",
+    "ARDUINO_DIRECTORIES_DATA",
     "PLAYWRIGHT_BROWSERS_PATH",
     "CYPRESS_CACHE_FOLDER",
     "PUPPETEER_CACHE_DIR",
@@ -306,19 +308,19 @@ pub(super) fn plans(env: &Environment, custom: &[CustomRoot], selected: Option<T
                                 "http-v2",
                                 "HTTP cache",
                                 Cache,
-                                "Cached HTTP responses from package repositories.",
+                                "Cached HTTP responses from package repositories. Use python -m pip cache dir to verify the location. The pip cache purge command clears both HTTP and wheel caches.",
                             ),
                             (
                                 "http",
                                 "Legacy HTTP cache",
                                 Cache,
-                                "Cached responses using pip's older cache format.",
+                                "Cached responses using pip's older cache format. The pip cache purge command clears both HTTP and wheel caches.",
                             ),
                             (
                                 "wheels",
                                 "Wheel cache",
                                 Cache,
-                                "Built Python wheels cached by pip.",
+                                "Built Python wheels cached by pip. The pip cache purge command clears both HTTP and wheel caches.",
                             ),
                         ],
                     );
@@ -326,7 +328,7 @@ pub(super) fn plans(env: &Environment, custom: &[CustomRoot], selected: Option<T
             }
             Tool::Uv => {
                 for root in p.roots(&["UV_CACHE_DIR"], under(&env.local, "uv/cache")) {
-                    p.leaf(root, "Package cache", Cache, "uv's shared package and wheel cache. Project environments can share file contents through links.");
+                    p.leaf(root, "Package cache", Cache, "uv's shared package and wheel cache. Use uv cache prune to remove unused entries. Project environments can share file contents through links.");
                 }
             }
             Tool::Poetry => {
@@ -374,7 +376,7 @@ pub(super) fn plans(env: &Environment, custom: &[CustomRoot], selected: Option<T
                     custom_paths
                 };
                 for root in packages {
-                    p.leaf(root, "Shared packages", Dependencies, "Cached Conda archives and extracted packages. Conda environments may hard-link these files.");
+                    p.leaf(root, "Shared packages", Dependencies, "Cached Conda archives and extracted packages. Use conda clean --tarballs --dry-run to review archives only. Conda environments can link to extracted packages.");
                 }
                 for root in list_setting(
                     env,
@@ -410,7 +412,7 @@ pub(super) fn plans(env: &Environment, custom: &[CustomRoot], selected: Option<T
                         "NUGET_HTTP_CACHE_PATH",
                         under(&env.local, "NuGet/v3-cache"),
                         "HTTP cache",
-                        "Responses cached by NuGet package sources.",
+                        "Responses cached by NuGet package sources. Use dotnet nuget locals http-cache --list to verify the path, then --clear in place of --list to clear this cache.",
                     ),
                     (
                         "NUGET_SCRATCH",
@@ -551,6 +553,19 @@ pub(super) fn plans(env: &Environment, custom: &[CustomRoot], selected: Option<T
                     .or_else(|| under(&env.home, ".android/avd"));
                 for root in p.roots(&["ANDROID_AVD_HOME"], default) {
                     p.add(root, "Virtual device", Protected, "Android virtual device state, including virtual disks, snapshots, installed apps, and test data.", Avd);
+                }
+            }
+            Tool::Arduino => {
+                let default = setting(env, &["ARDUINO_DIRECTORIES_DATA"])
+                    .map(|location| location.child("staging"))
+                    .or_else(|| under(&env.local, "Arduino15/staging"));
+                for root in p.roots(&["ARDUINO_DIRECTORIES_DOWNLOADS"], default) {
+                    p.leaf(
+                        root,
+                        "Boards and library download cache",
+                        Cache,
+                        "Archives staged during Arduino Boards Manager and Library Manager installations. To clear them with Arduino CLI, first verify its downloads path with arduino-cli config dump, then use arduino-cli cache clean after installations finish.",
+                    );
                 }
             }
             Tool::JetBrains => {

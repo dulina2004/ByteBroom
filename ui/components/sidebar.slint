@@ -1,7 +1,8 @@
 import { Theme } from "../theme.slint";
 import { Glyph, Icon } from "icon.slint";
+import { SectionLabel } from "panel.slint";
 
-export enum Page { dashboard, scan, analyzer, artifacts, development, cleanup, settings }
+export enum Page { dashboard, inventory, scan, analyzer, artifacts, development, updates, cleanup, settings }
 
 component NavigationItem inherits Rectangle {
     in property <string> label;
@@ -9,11 +10,12 @@ component NavigationItem inherits Rectangle {
     in property <bool> selected;
     callback activated();
 
-    height: 42px;
+    height: 32px;
     border-radius: 8px;
-    border-width: 1px;
-    border-color: keys.has-focus ? Theme.accent : transparent;
-    background: root.selected ? Theme.selected : pointer.has-hover ? Theme.raised : transparent;
+    border-width: keys.has-focus ? 2px : 0px;
+    border-color: Theme.sidebar-accent;
+    background: root.selected ? Theme.sidebar-selected :
+        pointer.has-hover ? Theme.sidebar-hover : transparent;
 
     accessible-role: tab;
     accessible-label: root.label;
@@ -24,7 +26,7 @@ component NavigationItem inherits Rectangle {
     keys := FocusScope {
         key-pressed(event) => {
             if event.text == Key.Return || event.text == " " {
-                root.activated();
+                if !event.repeat { root.activated(); }
                 accept
             } else {
                 reject
@@ -33,26 +35,32 @@ component NavigationItem inherits Rectangle {
     }
 
     if root.selected: Rectangle {
-        x: 0;
+        x: 4px;
         width: 3px;
-        height: 18px;
+        height: 12px;
         y: (parent.height - self.height) / 2;
         border-radius: 2px;
-        background: Theme.accent;
+        background: Theme.sidebar-accent;
     }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        spacing: 10px;
-        Icon {
-            glyph: root.glyph;
-            ink: root.selected ? Theme.accent : Theme.secondary;
+        padding-left: 13px;
+        padding-right: 8px;
+        spacing: 9px;
+        Rectangle {
+            width: 18px;
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                glyph: root.glyph;
+                ink: root.selected ? Theme.sidebar-accent : Theme.sidebar-muted;
+                size: 16px;
+            }
         }
         Text {
             text: root.label;
-            color: root.selected ? Theme.text : Theme.secondary;
-            font-size: 14px;
+            color: root.selected ? Theme.sidebar-accent : Theme.sidebar-text;
+            font-size: 13px;
             font-weight: root.selected ? 650 : 500;
             vertical-alignment: center;
             horizontal-stretch: 1;
@@ -70,55 +78,58 @@ component NavigationItem inherits Rectangle {
 }
 
 export component Sidebar inherits Rectangle {
+    in property <string> privilege-status;
     in property <Page> current-page;
     callback navigate(Page);
-    width: 206px;
+    width: 182px;
+    border-radius: 18px;
     background: Theme.sidebar;
     accessible-role: navigation;
     accessible-label: "Main navigation";
 
-    Rectangle {
-        x: parent.width - 1px;
-        width: 1px;
-        height: parent.height;
-        background: Theme.stroke;
-    }
-
     VerticalLayout {
-        padding: 16px;
-        padding-top: 30px;
-        spacing: 28px;
-        alignment: start;
+        padding: 10px;
+        padding-top: 14px;
+        padding-bottom: 12px;
+        spacing: 7px;
         HorizontalLayout {
-            padding-left: 4px;
-            spacing: 11px;
+            padding-left: 6px;
+            padding-bottom: 4px;
+            spacing: 9px;
             Rectangle {
-                width: 38px;
-                height: 38px;
-                border-radius: 10px;
-                background: @linear-gradient(135deg, #34457d 0%, #202b55 100%);
-                border-color: #465889;
-                border-width: 1px;
-                Icon { glyph: Glyph.logo; ink: #d6e0ff; size: 24px; }
+                width: 32px;
+                height: 32px;
+                border-radius: 9px;
+                background: Theme.sidebar-accent;
+                Icon { x: 5px; y: 5px; glyph: Glyph.logo; ink: #49271c; size: 22px; }
             }
             Text {
                 text: "ByteBroom";
-                font-size: 19px;
-                font-weight: 730;
-                color: Theme.text;
+                font-size: 18px;
+                font-weight: 700;
+                color: Theme.sidebar-text;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
         }
         VerticalLayout {
-            spacing: 5px;
+            spacing: 1px;
+            HorizontalLayout {
+                padding-left: 10px;
+                SectionLabel { text: "Storage"; color: Theme.sidebar-muted; height: 20px; vertical-alignment: center; }
+            }
             NavigationItem {
                 label: "Dashboard"; glyph: Glyph.dashboard;
                 selected: root.current-page == Page.dashboard;
                 activated => { root.navigate(Page.dashboard); }
             }
             NavigationItem {
-                label: "Scan"; glyph: Glyph.scan;
+                label: "Deep Scan"; glyph: Glyph.scan;
+                selected: root.current-page == Page.inventory;
+                activated => { root.navigate(Page.inventory); }
+            }
+            NavigationItem {
+                label: "Project Scan"; glyph: Glyph.folder;
                 selected: root.current-page == Page.scan;
                 activated => { root.navigate(Page.scan); }
             }
@@ -126,6 +137,13 @@ export component Sidebar inherits Rectangle {
                 label: "Analyzer"; glyph: Glyph.used;
                 selected: root.current-page == Page.analyzer;
                 activated => { root.navigate(Page.analyzer); }
+            }
+        }
+        VerticalLayout {
+            spacing: 1px;
+            HorizontalLayout {
+                padding-left: 10px;
+                SectionLabel { text: "Space recovery"; color: Theme.sidebar-muted; height: 20px; vertical-alignment: center; }
             }
             NavigationItem {
                 label: "Artifacts"; glyph: Glyph.spark;
@@ -138,14 +156,37 @@ export component Sidebar inherits Rectangle {
                 activated => { root.navigate(Page.development); }
             }
             NavigationItem {
+                label: "Update Leftovers"; glyph: Glyph.clock;
+                selected: root.current-page == Page.updates;
+                activated => { root.navigate(Page.updates); }
+            }
+            NavigationItem {
                 label: "Cleanup"; glyph: Glyph.cleanup;
                 selected: root.current-page == Page.cleanup;
                 activated => { root.navigate(Page.cleanup); }
             }
+        }
+        Rectangle { vertical-stretch: 1; }
+        VerticalLayout {
+            spacing: 6px;
+            Rectangle { height: 1px; background: Theme.sidebar-hover; }
             NavigationItem {
                 label: "Settings"; glyph: Glyph.settings;
                 selected: root.current-page == Page.settings;
                 activated => { root.navigate(Page.settings); }
+            }
+            if root.privilege-status != "": HorizontalLayout {
+                padding-left: 10px;
+                spacing: 7px;
+                Icon { glyph: Glyph.shield; ink: Theme.sidebar-muted; size: 15px; }
+                Text {
+                    text: root.privilege-status;
+                    color: Theme.sidebar-muted;
+                    font-size: 11px;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
             }
         }
     }

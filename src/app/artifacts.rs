@@ -7,7 +7,9 @@ use crate::{
     storage::format_bytes,
 };
 
-use super::{AppWindow, ArtifactDetails, ArtifactFilter, ArtifactRow, ArtifactSummary};
+use super::{
+    AppWindow, ArtifactDetails, ArtifactFilter, ArtifactRow, ArtifactSummary, cleanup::CleanupView,
+};
 
 const PAGE_SIZE: usize = 12;
 const MINIMUM_SIZES: [u64; 3] = [1 << 20, 100 << 20, 1 << 30];
@@ -84,7 +86,7 @@ struct View {
 }
 
 impl Browser {
-    pub(super) fn attach(window: &AppWindow) -> Rc<Self> {
+    pub(super) fn attach(window: &AppWindow, cleanup: Rc<CleanupView>) -> Rc<Self> {
         let browser = Rc::new(Self::default());
         window.set_artifact_ecosystems(options(
             "All ecosystems",
@@ -137,11 +139,15 @@ impl Browser {
                     && let Some(&position) = view.catalog.artifact_by_id.get(index)
                 {
                     let entry = &view.catalog.results.artifacts[position];
-                    window.set_artifact_details(details(
+                    let mut detail = details(
                         index,
                         entry,
                         &view.catalog.results.projects[entry.project.0],
-                    ));
+                    );
+                    let (eligible, reason) = cleanup.delete_option(&entry.path);
+                    detail.can_delete = eligible.is_some();
+                    detail.delete_reason = reason.into();
+                    window.set_artifact_details(detail);
                 }
             }
         });
@@ -155,6 +161,20 @@ impl Browser {
             }
         });
         browser
+    }
+
+    pub(super) fn path(&self, index: usize, project: bool) -> Option<std::path::PathBuf> {
+        let view = self.0.borrow();
+        if project {
+            return view
+                .catalog
+                .results
+                .projects
+                .get(index)
+                .map(|item| item.root.clone());
+        }
+        let position = *view.catalog.artifact_by_id.get(index)?;
+        Some(view.catalog.results.artifacts.get(position)?.path.clone())
     }
 
     pub(super) fn replace(&self, window: &AppWindow, catalog: Catalog) {
@@ -374,5 +394,6 @@ fn details(index: usize, entry: &Artifact, project: &Project) -> ArtifactDetails
         description: entry.description.into(),
         regeneration: entry.regeneration.into(),
         warning: entry.warning.into(),
+        ..ArtifactDetails::default()
     }
 }

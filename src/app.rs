@@ -11,7 +11,11 @@ mod cleanup;
 mod development;
 #[cfg(windows)]
 mod folder_picker;
+#[cfg(windows)]
+mod inventory;
 mod scan;
+#[cfg(windows)]
+mod updates;
 
 slint::include_modules!();
 
@@ -25,10 +29,15 @@ pub(crate) fn run() -> Result<(), PlatformError> {
             refresh_drives(&window);
         }
     });
-    refresh_drives(&window);
-
     let scans = scan::ScanController::attach(&window);
+    #[cfg(windows)]
+    let inventory = inventory::Controller::attach(&window, Rc::clone(&scans));
+    refresh_drives(&window);
     let result = window.run();
+    #[cfg(windows)]
+    if let Some(inventory) = inventory {
+        inventory.shutdown();
+    }
     scans.shutdown();
     result
 }
@@ -85,8 +94,17 @@ fn finish_refresh(window: &AppWindow, result: io::Result<Discovery>) {
     window.set_total_space(format_total(totals, Capacity::total_bytes).into());
     window.set_used_space(format_total(totals, Capacity::used_bytes).into());
     window.set_free_space(format_total(totals, Capacity::free_bytes).into());
+    let used_ratio = totals.map(Capacity::used_fraction);
+    window.set_aggregate_used_ratio(used_ratio.unwrap_or_default() as f32);
+    window.set_aggregate_used_percentage(
+        used_ratio
+            .map(|ratio| format!("{:.1}% used", ratio * 100.0))
+            .unwrap_or_default()
+            .into(),
+    );
     let cards = snapshot.drives.iter().map(drive_card).collect::<Vec<_>>();
     window.set_drives(Rc::new(VecModel::from(cards)).into());
+    window.invoke_inventory_drives_refreshed();
     window.set_drive_error(error.into());
     window.set_drive_notice(notice.into());
     window.set_loading_drives(false);
@@ -98,6 +116,14 @@ fn drive_card(drive: &Drive) -> DriveCardData {
         letter: format!("{}:", drive.letter).into(),
         name: drive.label.as_str().into(),
         kind: drive.kind.into(),
+        #[cfg(windows)]
+        filesystem: drive.filesystem.as_str().into(),
+        #[cfg(not(windows))]
+        filesystem: "".into(),
+        #[cfg(windows)]
+        scan_supported: drive.scan_supported,
+        #[cfg(not(windows))]
+        scan_supported: false,
         total: format_bytes(drive.capacity.total_bytes()).into(),
         used: format_bytes(drive.capacity.used_bytes()).into(),
         free: format_bytes(drive.capacity.free_bytes()).into(),

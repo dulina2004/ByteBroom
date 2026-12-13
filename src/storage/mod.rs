@@ -38,6 +38,12 @@ pub(crate) struct Drive {
     pub(crate) letter: char,
     pub(crate) label: String,
     pub(crate) kind: &'static str,
+    #[cfg(windows)]
+    pub(crate) filesystem: String,
+    #[cfg(windows)]
+    pub(crate) flags: Option<u32>,
+    #[cfg(windows)]
+    pub(crate) scan_supported: bool,
     pub(crate) capacity: Capacity,
 }
 
@@ -123,6 +129,12 @@ mod tests {
             letter,
             label: String::new(),
             kind: "Fixed drive",
+            #[cfg(windows)]
+            filesystem: "NTFS".into(),
+            #[cfg(windows)]
+            flags: Some(0),
+            #[cfg(windows)]
+            scan_supported: true,
             capacity: Capacity::new(total, free).unwrap(),
         };
         let mut result = Discovery {

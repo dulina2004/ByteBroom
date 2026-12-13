@@ -35,9 +35,13 @@ pub(super) fn discover() -> io::Result<Discovery> {
             0,
         ];
         if let Some(capacity) = read_capacity(&root) {
+            let (label, filesystem, flags) = volume_info(&root);
             result.drives.push(Drive {
                 letter,
-                label: volume_label(&root),
+                label,
+                filesystem,
+                flags,
+                scan_supported: crate::windows_fs::native_volume(ascii_letter),
                 kind: drive_kind(&root),
                 capacity,
             });
@@ -60,8 +64,10 @@ fn drive_kind(root: &[u16; 4]) -> &'static str {
     }
 }
 
-fn volume_label(root: &[u16; 4]) -> String {
+fn volume_info(root: &[u16; 4]) -> (String, String, Option<u32>) {
     let mut label = [0_u16; 261];
+    let mut filesystem = [0_u16; 64];
+    let mut flags = 0;
     // SAFETY: root is null-terminated, label has the supplied size, and the omitted outputs
     // are optional.
     let success = unsafe {
@@ -71,19 +77,18 @@ fn volume_label(root: &[u16; 4]) -> String {
             label.len() as u32,
             null_mut(),
             null_mut(),
-            null_mut(),
-            null_mut(),
-            0,
+            &mut flags,
+            filesystem.as_mut_ptr(),
+            filesystem.len() as u32,
         )
     };
     if success == 0 {
-        return String::new();
+        return (String::new(), String::new(), None);
     }
-    let end = label
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(label.len());
-    String::from_utf16_lossy(&label[..end])
+    let decode = |units: &[u16]| {
+        String::from_utf16_lossy(units.split(|&unit| unit == 0).next().unwrap_or_default())
+    };
+    (decode(&label), decode(&filesystem), Some(flags))
 }
 
 fn read_capacity(root: &[u16; 4]) -> Option<Capacity> {

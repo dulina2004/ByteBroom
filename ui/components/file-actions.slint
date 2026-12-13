@@ -1,0 +1,36 @@
+import { Button, ButtonTone } from "button.slint";
+
+export enum FileAction { open, reveal, copy, delete }
+export enum FileOrigin { drive, analysis, artifact, project, storage, cleanup, cleanup-result, updates }
+
+export component FileActions inherits FlexboxLayout {
+    in property <bool> folder: true;
+    in property <bool> reveal: true;
+    in property <bool> copy: true;
+    in property <bool> can-delete;
+    in property <bool> enabled: true;
+    in property <string> item-name;
+    callback action(FileAction);
+    spacing: 6px;
+    alignment: start;
+    if root.folder: Button {
+        tone: ButtonTone.quiet;
+        text: "Open folder"; accessible-label: "Open in File Explorer";
+        enabled: root.enabled; clicked => { root.action(FileAction.open); }
+    }
+    if root.reveal: Button {
+        tone: ButtonTone.quiet;
+        text: "Show location";
+        accessible-label: root.item-name == "" ? "Show in File Explorer" : "Show " + root.item-name + " in File Explorer";
+        enabled: root.enabled; clicked => { root.action(FileAction.reveal); }
+    }
+    if root.copy: Button {
+        tone: ButtonTone.quiet;
+        text: "Copy path";
+        accessible-label: root.item-name == "" ? "Copy path" : "Copy path for " + root.item-name;
+        enabled: root.enabled; clicked => { root.action(FileAction.copy); }
+    }
+    if root.can-delete: Button {
+        text: "Delete folder…"; enabled: root.enabled; clicked => { root.action(FileAction.delete); }
+    }
+}

@@ -1,0 +1,24 @@
+1 24 "windows.manifest"
+101 ICON "ui/bytebroom.ico"
+
+1 VERSIONINFO
+FILEVERSION BB_MAJOR,BB_MINOR,BB_PATCH,0
+PRODUCTVERSION BB_MAJOR,BB_MINOR,BB_PATCH,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "ByteBroom storage analysis and cleanup"
+            VALUE "InternalName", "bytebroom"
+            VALUE "OriginalFilename", "bytebroom.exe"
+            VALUE "ProductName", "ByteBroom"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

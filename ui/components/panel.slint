@@ -1,8 +1,9 @@
 import { Theme } from "../theme.slint";
 import { Glyph, Icon } from "icon.slint";
+import { Button, ButtonTone } from "button.slint";
 
 export component Panel inherits Rectangle {
-    border-radius: 12px;
+    border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.stroke;
     background: Theme.surface;
@@ -10,36 +11,66 @@ export component Panel inherits Rectangle {
 
 export component PanelHeading inherits Text {
     color: Theme.text;
-    font-size: 18px;
+    font-size: 17px;
     font-weight: 650;
 }
 
 export component SecondaryText inherits Text {
     color: Theme.secondary;
-    font-size: 14px;
+    font-size: 13px;
     wrap: word-wrap;
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.stroke;
+}
+
+export component SectionLabel inherits Text {
+    color: Theme.secondary;
+    font-size: 12px;
+    font-weight: 650;
 }
 
 export component EmptyState inherits Panel {
     in property <Glyph> glyph;
     in property <string> title;
     in property <string> detail;
-    min-height: 190px;
+    in property <string> action;
+    in property <bool> action-enabled: true;
+    callback activated();
+    min-height: 208px;
     vertical-stretch: 0;
 
     VerticalLayout {
         alignment: center;
         padding: 24px;
-        spacing: 8px;
+        spacing: 10px;
 
-        Rectangle {
-            width: 44px;
-            height: 44px;
-            border-radius: 12px;
-            background: Theme.raised;
-            Icon { glyph: root.glyph; ink: Theme.accent; size: 22px; }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 12px;
+                background: Theme.selected;
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    glyph: root.glyph; ink: Theme.accent; size: 21px;
+                }
+            }
         }
         PanelHeading { text: root.title; horizontal-alignment: center; }
         SecondaryText { text: root.detail; horizontal-alignment: center; }
+        if root.action != "": HorizontalLayout {
+            alignment: center;
+            Button {
+                tone: ButtonTone.primary;
+                text: root.action;
+                enabled: root.action-enabled;
+                clicked => { root.activated(); }
+            }
+        }
     }
 }

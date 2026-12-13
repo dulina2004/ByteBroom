@@ -1,7 +1,9 @@
-import { Button, ScrollView } from "std-widgets.slint";
+import { Button, ButtonTone } from "components/button.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Page, Sidebar } from "components/sidebar.slint";
-import { SecondaryText } from "components/panel.slint";
+import { Divider, Panel, PanelHeading, SecondaryText } from "components/panel.slint";
+import { FileOrigin, FileAction } from "components/file-actions.slint";
 import { DashboardPage, DriveCardData } from "pages/dashboard.slint";
 import { DirectoryDisplay, ScanDisplay, ScanPage, ScanPhase } from "pages/scan.slint";
 import { CleanupItem, CleanupPage, CleanupSummary } from "pages/cleanup.slint";
@@ -9,20 +11,56 @@ import { SettingsPage } from "pages/settings.slint";
 import { ArtifactDetails, ArtifactFilter, ArtifactPage, ArtifactRow, ArtifactSummary } from "pages/artifacts.slint";
 import { AnalysisCard, AnalysisDetail, AnalysisEntry, AnalysisFilter, AnalysisTile, AnalyzerPage } from "pages/analyzer.slint";
 import { DevelopmentPage, StorageDetails, StorageFilter, StorageGroup, StoragePhase, StorageRow, StorageSummary } from "pages/development.slint";
+import { UpdatePage, UpdateRow } from "pages/updates.slint";
+import { Deep, InventoryAction, InventoryDrive, InventoryPage, InventoryRow } from "pages/inventory.slint";
 
 export { DirectoryDisplay, DriveCardData, ScanDisplay, ScanPhase }
 export { ArtifactDetails, ArtifactFilter, ArtifactRow, ArtifactSummary }
 export { AnalysisCard, AnalysisDetail, AnalysisEntry, AnalysisFilter, AnalysisTile }
 export { StorageDetails, StorageFilter, StorageGroup, StoragePhase, StorageRow, StorageSummary }
 export { CleanupItem, CleanupSummary }
+export { FileOrigin, FileAction }
+export { Deep, InventoryAction, InventoryDrive, InventoryRow, Theme }
 
 export component AppWindow inherits Window {
+    callback inventory-drives-refreshed();
+    callback show-project-scan();
+    show-project-scan => { root.navigate(Page.scan); }
+    in property <bool> windows-desktop-available;
+    in property <bool> file-action-busy;
+    in-out property <string> desktop-notice;
+    in property <string> privilege-status;
+    in property <bool> can-elevate;
+    in property <bool> elevation-pending;
+    in property <bool> cleanup-permission-help;
+    private property <bool> elevation-question;
+    private property <bool> file-actions-enabled: root.windows-desktop-available && !root.file-action-busy && !root.scan-busy;
+    callback file-action(FileOrigin, int, FileAction);
+    callback elevate();
+    callback show-cleanup();
+    show-cleanup => {
+        root.navigate(Page.cleanup);
+    }
+    in property <bool> cleanup-can-execute;
+    in property <bool> cleanup-confirming;
+    in-out property <bool> cleanup-acknowledged;
+    in property <bool> cleanup-removing;
+    in property <bool> cleanup-can-rescan;
+    in property <string> cleanup-plan-key;
+    in property <string> cleanup-result-title;
+    in property <[CleanupItem]> cleanup-results;
+    callback cleanup-begin-confirmation(string);
+    callback cleanup-cancel-confirmation();
+    callback cleanup-execute(string, bool);
+    callback cleanup-rescan();
     in property <[CleanupItem]> cleanup-rows;
     in property <[CleanupItem]> cleanup-plan-rows;
+    in property <int> cleanup-plan-count;
     in property <CleanupItem> cleanup-detail;
     in property <CleanupSummary> cleanup-summary;
     in property <bool> cleanup-inventory-ready;
     in property <bool> cleanup-can-preview;
+    in property <bool> cleanup-can-select-page;
     in property <bool> cleanup-busy;
     in property <bool> cleanup-cancelling;
     in property <bool> cleanup-preview-ready;
@@ -44,6 +82,7 @@ export component AppWindow inherits Window {
     callback cleanup-exclude(string, int);
     callback cleanup-clear();
     callback cleanup-select-page();
+    callback cleanup-select-project(string, int);
     callback cleanup-preview();
     callback cleanup-cancel();
     callback cleanup-close-preview();
@@ -84,6 +123,8 @@ export component AppWindow inherits Window {
     in property <string> total-space;
     in property <string> used-space;
     in property <string> free-space;
+    in property <float> aggregate-used-ratio;
+    in property <string> aggregate-used-percentage;
     in property <bool> loading-drives;
     in property <string> drive-error;
     in property <string> drive-notice;
@@ -141,251 +182,408 @@ export component AppWindow inherits Window {
     callback cache-select(int, bool);
     callback cache-select-filtered(bool);
     callback cache-inspect(int);
+    in property <[UpdateRow]> update-rows;
+    in property <string> update-summary;
+    in property <string> update-notice;
+    in property <string> update-page-label;
+    in property <bool> update-can-previous;
+    in property <bool> update-can-next;
+    in property <bool> update-busy;
+    in property <bool> update-cancelling;
+    callback update-scan();
+    callback update-cancel();
+    callback update-turn(int);
     private property <Page> active-page: Page.dashboard;
-    private property <bool> scan-busy:
-        root.cleanup-busy || root.picking-scan-folder || root.scan-phase == ScanPhase.scanning || root.scan-phase == ScanPhase.cancelling
+    private property <bool> scan-busy: Deep.busy || root.legacy-busy;
+    private property <bool> legacy-busy: root.elevation-pending ||
+        root.update-busy || root.cleanup-busy || root.picking-scan-folder || root.scan-phase == ScanPhase.scanning || root.scan-phase == ScanPhase.cancelling
         || root.cache-phase == StoragePhase.discovering || root.cache-phase == StoragePhase.measuring || root.cache-phase == StoragePhase.cancelling;
 
-    function show-scan() {
-        root.active-page = Page.scan;
+    function navigate(page: Page) {
+        root.active-page = page;
         content.content-y = 0px;
     }
 
+    function show-scan() {
+        root.navigate(Page.scan);
+    }
+
+    function choose-scan-folder() {
+        root.show-scan();
+        root.pick-scan-folder();
+    }
+
     title: "ByteBroom";
-    background: Theme.canvas;
-    preferred-width: 1100px;
-    preferred-height: 720px;
+    background: Theme.frame;
+    preferred-width: 1160px;
+    preferred-height: 690px;
     min-width: 870px;
     min-height: 480px;
+    default-font-family: "Segoe UI";
     default-font-size: 14px;
 
     HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
         Sidebar {
             current-page: root.active-page;
-            navigate(page) => {
-                root.active-page = page;
-                content.content-y = 0px;
-            }
+            privilege-status: root.privilege-status;
+            navigate(page) => { root.navigate(page); }
         }
 
-        content := ScrollView {
-            accessible-role: main;
-            accessible-label: "Page content";
+        workspace := Rectangle {
             horizontal-stretch: 1;
-            horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
+            background: Theme.canvas;
+            border-radius: 18px;
+            border-width: 1px;
+            border-color: Theme.stroke;
+            clip: true;
 
             VerticalLayout {
-                padding: 32px;
-                spacing: 26px;
-                alignment: start;
-
                 VerticalLayout {
-                    spacing: 6px;
+                    padding-left: Theme.gutter;
+                    padding-right: Theme.gutter;
+                    padding-top: 22px;
+                    padding-bottom: 16px;
+                    spacing: 4px;
                     HorizontalLayout {
-                        spacing: 12px;
+                        spacing: 8px;
                         Text {
-                            text: root.active-page == Page.dashboard ? "Dashboard" :
-                                root.active-page == Page.scan ? "Scan" :
-                                root.active-page == Page.analyzer ? "Storage Analyzer" :
-                                root.active-page == Page.artifacts ? "Developer Artifacts" :
-                                root.active-page == Page.development ? "Development Storage" :
+                            text: root.active-page == Page.dashboard ? "Storage overview" :
+                                root.active-page == Page.inventory ? "Deep Scan" :
+                                root.active-page == Page.scan ? "Project Scan" :
+                                root.active-page == Page.analyzer ? "Storage analyzer" :
+                                root.active-page == Page.artifacts ? "Developer artifacts" :
+                                root.active-page == Page.development ? "Development storage" :
+                                root.active-page == Page.updates ? "Update leftovers" :
                                 root.active-page == Page.cleanup ? "Cleanup" : "Settings";
                             color: Theme.text;
-                            font-size: 34px;
-                            font-weight: 720;
+                            font-size: root.active-page == Page.dashboard ? 36px : 30px;
+                            font-weight: 700;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
-                        }
-                        if root.active-page == Page.dashboard || root.active-page == Page.scan || root.active-page == Page.analyzer: Button {
-                            text: root.picking-scan-folder ? "Opening picker…" : "Scan a folder…";
-                            enabled: !root.scan-busy;
-                            height: 34px;
-                            clicked => {
-                                root.show-scan();
-                                root.pick-scan-folder();
-                            }
+                            accessible-role: text;
                         }
                         if root.active-page == Page.dashboard: Button {
-                            text: root.loading-drives ? "Refreshing…" : "Refresh";
+                            text: root.loading-drives ? "Refreshing…" : "Refresh drives";
                             enabled: !root.loading-drives;
-                            min-width: 106px;
-                            height: 34px;
+                            height: 36px;
                             clicked => { root.refresh-drives(); }
                         }
+                        if root.active-page == Page.cleanup && root.windows-desktop-available: Button {
+                            tone: ButtonTone.quiet;
+                            text: "Review global caches";
+                            height: 36px;
+                            clicked => { root.navigate(Page.development); }
+                        }
+                        if (root.active-page == Page.scan && root.scan-phase != ScanPhase.idle) || root.active-page == Page.analyzer: Button {
+                            tone: ButtonTone.primary;
+                            text: root.picking-scan-folder ? "Opening picker…" : "Scan a folder…";
+                            enabled: !root.scan-busy;
+                            height: 36px;
+                            clicked => { root.choose-scan-folder(); }
+                        }
                     }
-                    SecondaryText {
-                        text: root.active-page == Page.dashboard ? "View capacity and free space for your Windows drives." :
-                            root.active-page == Page.scan ? "Measure logical file sizes in a drive or folder." :
-                            root.active-page == Page.analyzer ? "Explore where measured storage is concentrated." :
-                            root.active-page == Page.artifacts ? "Explore detected dependencies, caches, and build output." :
-                            root.active-page == Page.development ? "Discover and measure shared caches, installed tools, and local environment data." :
-                            root.active-page == Page.cleanup ? "Review developer artifacts and validate a proposed plan." :
-                            "View the default appearance and application version.";
+                    if root.active-page != Page.settings: SecondaryText {
+                        text: root.active-page == Page.dashboard ? "See what’s taking up space across your drives." :
+                            root.active-page == Page.inventory ? "Scan local drives or a custom folder and investigate their indexed contents." :
+                            root.active-page == Page.scan ? "Measure developer artifacts and review supported cleanup." :
+                            root.active-page == Page.analyzer ? "Explore which folders and files account for the most space." :
+                            root.active-page == Page.artifacts ? "Inspect generated dependencies, caches, and build output." :
+                            root.active-page == Page.development ? "Measure shared tool caches and local development data." :
+                            root.active-page == Page.updates ? "Find older installers and downloaded update packages." :
+                            "Review candidates, preview changes, and approve removal.";
                     }
                 }
+                if root.active-page != Page.dashboard: Divider {}
 
-                if root.active-page == Page.dashboard: DashboardPage {
-                    drives: root.drives;
-                    total-space: root.total-space;
-                    used-space: root.used-space;
-                    free-space: root.free-space;
-                    loading: root.loading-drives;
-                    error: root.drive-error;
-                    notice: root.drive-notice;
-                    scan-enabled: !root.scan-busy;
-                    last-analyzed-drive: root.last-analyzed-drive;
-                    last-drive-analysis: root.last-drive-analysis;
-                    scan-drive(letter) => {
-                        root.show-scan();
-                        root.scan-drive(letter);
+                if root.elevation-question: Panel {
+                    background: Theme.selected;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        init => { stay.focus(); }
+                        PanelHeading { text: "Restart with administrator permissions?"; }
+                        SecondaryText { text: "Windows will ask for consent or credentials. The new session starts without the current scans or cleanup plan."; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            stay := Button { text: "Cancel restart"; clicked => { root.elevation-question = false; } }
+                            Button {
+                                tone: ButtonTone.primary;
+                                text: "Continue to Windows UAC";
+                                enabled: !root.scan-busy && !root.file-action-busy && root.can-elevate;
+                                clicked => { root.elevation-question = false; root.elevate(); }
+                            }
+                        }
                     }
                 }
-                if root.active-page == Page.scan: ScanPage {
-                    phase: root.scan-phase;
-                    progress: root.scan-progress;
-                    directories: root.scan-directories;
-                    scan-root: root.scan-root;
-                    error: root.scan-error;
-                    cancel => { root.cancel-scan(); }
-                    view-analyzer => {
-                        root.active-page = Page.analyzer;
-                        content.content-y = 0px;
+                if root.desktop-notice != "": HorizontalLayout {
+                    padding-left: Theme.gutter;
+                    padding-right: Theme.gutter;
+                    padding-top: 5px;
+                    padding-bottom: 5px;
+                    spacing: 8px;
+                    SecondaryText {
+                        text: root.desktop-notice;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                        accessible-live-region: polite;
                     }
-                    view-artifacts => {
-                        root.active-page = Page.artifacts;
-                        content.content-y = 0px;
+                    Button { tone: ButtonTone.quiet; text: "Dismiss"; clicked => { root.desktop-notice = ""; } }
+                }
+                content := ScrollView {
+                    accessible-role: main;
+                    accessible-label: "Page content";
+                    horizontal-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+
+                    VerticalLayout {
+                        padding-left: Theme.gutter;
+                        padding-right: Theme.gutter;
+                        padding-top: root.active-page == Page.dashboard ? 2px : 20px;
+                        padding-bottom: 28px;
+                        spacing: 16px;
+                        alignment: start;
+
+                        if root.active-page == Page.inventory: InventoryPage {
+                            blocked: root.legacy-busy || root.file-action-busy;
+                            can-elevate: root.can-elevate;
+                            request-elevation => { root.elevation-question = true; }
+                        }
+                        if root.active-page == Page.dashboard: DashboardPage {
+                            actions-enabled: root.file-actions-enabled;
+                            file-action(index, action) => { root.file-action(FileOrigin.drive, index, action); }
+                            drives: root.drives;
+                            total-space: root.total-space;
+                            used-space: root.used-space;
+                            free-space: root.free-space;
+                            aggregate-ratio: root.aggregate-used-ratio;
+                            used-percentage: root.aggregate-used-percentage;
+                            loading: root.loading-drives;
+                            error: root.drive-error;
+                            notice: root.drive-notice;
+                            scan-enabled: !root.scan-busy;
+                            deep-available: Deep.available;
+                            last-scan: Deep.available ? Deep.last-scan : "";
+                            open-deep-scan => { root.navigate(Page.inventory); }
+                            pick-folder => { root.choose-scan-folder(); }
+                            refresh => { root.refresh-drives(); }
+                            last-analyzed-drive: root.last-analyzed-drive;
+                            last-drive-analysis: root.last-drive-analysis;
+                            scan-drive(letter) => {
+                                root.show-scan();
+                                root.scan-drive(letter);
+                            }
+                        }
+                        if root.active-page == Page.scan: ScanPage {
+                            can-pick: !root.scan-busy;
+                            picking: root.picking-scan-folder;
+                            pick => { root.choose-scan-folder(); }
+                            phase: root.scan-phase;
+                            progress: root.scan-progress;
+                            directories: root.scan-directories;
+                            scan-root: root.scan-root;
+                            error: root.scan-error;
+                            cancel => { root.cancel-scan(); }
+                            view-analyzer => {
+                                root.navigate(Page.analyzer);
+                            }
+                            view-artifacts => {
+                                root.navigate(Page.artifacts);
+                            }
+                        }
+                        if root.active-page == Page.analyzer: AnalyzerPage {
+                            actions-enabled: root.file-actions-enabled;
+                            file-action(action) => { root.file-action(FileOrigin.analysis, root.analysis-selected, action); }
+                            mode: root.analysis-mode;
+                            snapshot: root.analysis-snapshot;
+                            selected: root.analysis-selected;
+                            snapshots: root.analysis-snapshots;
+                            trail: root.analysis-trail;
+                            facets: root.analysis-facets;
+                            cards: root.analysis-cards;
+                            rows: root.analysis-rows;
+                            tiles: root.analysis-tiles;
+                            filter: root.analysis-filter;
+                            details: root.analysis-details;
+                            path: root.analysis-root;
+                            notice: root.analysis-notice;
+                            matches: root.analysis-matches;
+                            page-label: root.analysis-page-label;
+                            previous-page: root.analysis-previous-page;
+                            next-page: root.analysis-next-page;
+                            available: root.analysis-available;
+                            limited: root.analysis-limited;
+                            comparison: root.analysis-comparison;
+                            comparison-note: root.analysis-comparison-note;
+                            busy: root.scan-busy;
+                            side-details: workspace.width >= 770px;
+                            scan-phase: root.scan-phase;
+                            progress: root.scan-progress;
+                            scan-error: root.scan-error;
+                            running-path: root.scan-root;
+                            mode-changed(mode) => { root.analysis-mode-changed(mode); }
+                            snapshot-changed(snapshot) => { root.analysis-snapshot-changed(snapshot); }
+                            select(id) => { root.analysis-select(id); }
+                            breadcrumb(depth) => { root.analysis-breadcrumb(depth); }
+                            page(delta) => { root.analysis-page(delta); }
+                            apply(filter) => { root.analysis-filter-changed(filter); }
+                            resize(width, height) => { root.analysis-resize(width, height); }
+                            enter => { root.analysis-enter(); }
+                            rescan => { root.analysis-rescan(); }
+                            forget-previous => { root.analysis-forget-previous(); }
+                            cancel => { root.cancel-scan(); }
+                        }
+                        if root.active-page == Page.artifacts: ArtifactPage {
+                            can-scan: !root.scan-busy;
+                            start-scan => { root.choose-scan-folder(); }
+                            actions-enabled: root.file-actions-enabled;
+                            file-action(origin, index, action) => { root.file-action(origin, index, action); }
+                            phase: root.scan-phase;
+                            progress: root.scan-progress;
+                            summary: root.artifact-summary;
+                            filters: root.artifact-filter;
+                            details: root.artifact-details;
+                            rows: root.artifact-rows;
+                            ecosystems: root.artifact-ecosystems;
+                            categories: root.artifact-categories;
+                            reviews: root.artifact-reviews;
+                            project: root.artifact-project;
+                            page-label: root.artifact-page;
+                            can-previous: root.artifact-previous;
+                            can-next: root.artifact-next;
+                            partial: root.artifact-partial;
+                            truncated: root.artifact-truncated;
+                            filter(new-filters) => { root.filter-artifacts(new-filters); }
+                            turn-page(delta) => { root.artifact-turn-page(delta); }
+                            select(index) => { root.artifact-select(index); }
+                            review(index) => {
+                                root.cleanup-inspect(index);
+                                root.navigate(Page.cleanup);
+                            }
+                            clear-project => { root.artifact-clear-project(); }
+                        }
+                        if root.active-page == Page.development: DevelopmentPage {
+                            actions-enabled: root.file-actions-enabled;
+                            file-action(index, action) => { root.file-action(FileOrigin.storage, index, action); }
+                            phase: root.cache-phase;
+                            scan-busy: root.scan-busy;
+                            summary: root.cache-summary;
+                            filters: root.cache-filters;
+                            details: root.cache-details;
+                            rows: root.cache-rows;
+                            groups: root.cache-groups;
+                            providers: root.cache-providers;
+                            choices: root.cache-choices;
+                            custom-summary: root.cache-custom-summary;
+                            progress: root.cache-progress;
+                            notice: root.cache-notice;
+                            scope: root.cache-scope;
+                            page-label: root.cache-page-label;
+                            can-measure: root.cache-can-measure;
+                            can-previous: root.cache-can-previous;
+                            can-next: root.cache-can-next;
+                            discover(provider) => { root.cache-discover(provider); }
+                            add-custom(provider, path) => { root.cache-add-custom(provider, path); }
+                            clear-custom => { root.cache-clear-custom(); }
+                            measure => { root.cache-measure(); }
+                            cancel => { root.cache-cancel(); }
+                            filter(filters) => { root.cache-filter(filters); }
+                            turn(delta) => { root.cache-turn(delta); }
+                            select(index, checked) => { root.cache-select(index, checked); }
+                            select-filtered(checked) => { root.cache-select-filtered(checked); }
+                            inspect(index) => { root.cache-inspect(index); }
+                        }
+                        if root.active-page == Page.updates: UpdatePage {
+                            rows: root.update-rows;
+                            summary: root.update-summary;
+                            notice: root.update-notice;
+                            page-label: root.update-page-label;
+                            can-previous: root.update-can-previous;
+                            can-next: root.update-can-next;
+                            available: root.windows-desktop-available;
+                            can-scan: root.file-actions-enabled;
+                            busy: root.update-busy;
+                            cancelling: root.update-cancelling;
+                            actions-enabled: root.file-actions-enabled;
+                            scan => { root.update-scan(); }
+                            cancel => { root.update-cancel(); }
+                            turn(delta) => {
+                                root.update-turn(delta);
+                                content.content-y = 0px;
+                            }
+                            file-action(index, action) => { root.file-action(FileOrigin.updates, index, action); }
+                        }
+
+                        if root.active-page == Page.cleanup: CleanupPage {
+                            start-scan => { root.choose-scan-folder(); }
+                            actions-enabled: root.file-actions-enabled;
+                            permission-help: root.cleanup-permission-help;
+                            can-elevate: root.can-elevate;
+                            request-elevation => { root.elevation-question = true; }
+                            file-action(origin, index, action) => { root.file-action(origin, index, action); }
+                            can-execute : root.cleanup-can-execute;
+                            confirming : root.cleanup-confirming;
+                            acknowledged <=> root.cleanup-acknowledged;
+                            removing : root.cleanup-removing;
+                            can-rescan : root.cleanup-can-rescan;
+                            plan-key : root.cleanup-plan-key;
+                            result-title : root.cleanup-result-title;
+                            results : root.cleanup-results;
+                            begin-confirmation(key) => { root.cleanup-begin-confirmation(key); }
+                            cancel-confirmation => { root.cleanup-cancel-confirmation(); }
+                            execute(key, acknowledged) => { root.cleanup-execute(key, acknowledged); }
+                            rescan => {
+                                root.show-scan();
+                                root.cleanup-rescan();
+                            }
+                            rows: root.cleanup-rows;
+                            plan-rows: root.cleanup-plan-rows;
+                            plan-count: root.cleanup-plan-count;
+                            detail: root.cleanup-detail;
+                            summary: root.cleanup-summary;
+                            inventory-ready: root.cleanup-inventory-ready;
+                            can-preview: root.cleanup-can-preview;
+                            can-select-page: root.cleanup-can-select-page;
+                            busy: root.cleanup-busy;
+                            cancelling: root.cleanup-cancelling;
+                            preview-ready: root.cleanup-preview-ready;
+                            previous: root.cleanup-previous;
+                            next: root.cleanup-next;
+                            page-label: root.cleanup-page-label;
+                            matches: root.cleanup-matches;
+                            coverage: root.cleanup-coverage;
+                            notice: root.cleanup-notice;
+                            progress: root.cleanup-progress;
+                            plan-title: root.cleanup-plan-title;
+                            plan-summary: root.cleanup-plan-summary;
+                            query: root.cleanup-query;
+                            facet-index: root.cleanup-facet-index;
+                            scan-busy: root.scan-busy;
+                            filter(query, facet) => { root.cleanup-filter(query, facet); }
+                            page(offset) => { root.cleanup-page(offset); }
+                            select(source, id, checked) => { root.cleanup-select(source, id, checked); }
+                            inspect(id) => { root.cleanup-inspect(id); }
+                            exclude(source, id) => { root.cleanup-exclude(source, id); }
+                            clear => { root.cleanup-clear(); }
+                            select-page => { root.cleanup-select-page(); }
+                            select-project(source, id) => { root.cleanup-select-project(source, id); }
+                            preview => { root.cleanup-preview(); }
+                            cancel => { root.cleanup-cancel(); }
+                            close-preview => { root.cleanup-close-preview(); }
+                        }
+                        if root.active-page == Page.settings: SettingsPage {
+                            app-version: root.app-version;
+                            privilege-status: root.privilege-status;
+                            can-elevate: root.can-elevate;
+                            busy: root.scan-busy || root.file-action-busy;
+                            request-elevation => { root.elevation-question = true; }
+                        }
                     }
                 }
-                if root.active-page == Page.analyzer: AnalyzerPage {
-                    mode: root.analysis-mode;
-                    snapshot: root.analysis-snapshot;
-                    selected: root.analysis-selected;
-                    snapshots: root.analysis-snapshots;
-                    trail: root.analysis-trail;
-                    facets: root.analysis-facets;
-                    cards: root.analysis-cards;
-                    rows: root.analysis-rows;
-                    tiles: root.analysis-tiles;
-                    filter: root.analysis-filter;
-                    details: root.analysis-details;
-                    path: root.analysis-root;
-                    notice: root.analysis-notice;
-                    matches: root.analysis-matches;
-                    page-label: root.analysis-page-label;
-                    previous-page: root.analysis-previous-page;
-                    next-page: root.analysis-next-page;
-                    available: root.analysis-available;
-                    limited: root.analysis-limited;
-                    comparison: root.analysis-comparison;
-                    comparison-note: root.analysis-comparison-note;
-                    busy: root.scan-busy;
-                    side-details: root.width >= 980px;
-                    scan-phase: root.scan-phase;
-                    progress: root.scan-progress;
-                    scan-error: root.scan-error;
-                    running-path: root.scan-root;
-                    mode-changed(mode) => { root.analysis-mode-changed(mode); }
-                    snapshot-changed(snapshot) => { root.analysis-snapshot-changed(snapshot); }
-                    select(id) => { root.analysis-select(id); }
-                    breadcrumb(depth) => { root.analysis-breadcrumb(depth); }
-                    page(delta) => { root.analysis-page(delta); }
-                    apply(filter) => { root.analysis-filter-changed(filter); }
-                    resize(width, height) => { root.analysis-resize(width, height); }
-                    enter => { root.analysis-enter(); }
-                    rescan => { root.analysis-rescan(); }
-                    forget-previous => { root.analysis-forget-previous(); }
-                    cancel => { root.cancel-scan(); }
-                }
-                if root.active-page == Page.artifacts: ArtifactPage {
-                    phase: root.scan-phase;
-                    progress: root.scan-progress;
-                    summary: root.artifact-summary;
-                    filters: root.artifact-filter;
-                    details: root.artifact-details;
-                    rows: root.artifact-rows;
-                    ecosystems: root.artifact-ecosystems;
-                    categories: root.artifact-categories;
-                    reviews: root.artifact-reviews;
-                    project: root.artifact-project;
-                    page-label: root.artifact-page;
-                    can-previous: root.artifact-previous;
-                    can-next: root.artifact-next;
-                    partial: root.artifact-partial;
-                    truncated: root.artifact-truncated;
-                    filter(new-filters) => { root.filter-artifacts(new-filters); }
-                    turn-page(delta) => { root.artifact-turn-page(delta); }
-                    select(index) => { root.artifact-select(index); }
-                    review(index) => {
-                        root.cleanup-inspect(index);
-                        root.active-page = Page.cleanup;
-                        content.content-y = 0px;
-                    }
-                    clear-project => { root.artifact-clear-project(); }
-                }
-                if root.active-page == Page.development: DevelopmentPage {
-                    phase: root.cache-phase;
-                    scan-busy: root.scan-busy;
-                    summary: root.cache-summary;
-                    filters: root.cache-filters;
-                    details: root.cache-details;
-                    rows: root.cache-rows;
-                    groups: root.cache-groups;
-                    providers: root.cache-providers;
-                    choices: root.cache-choices;
-                    custom-summary: root.cache-custom-summary;
-                    progress: root.cache-progress;
-                    notice: root.cache-notice;
-                    scope: root.cache-scope;
-                    page-label: root.cache-page-label;
-                    can-measure: root.cache-can-measure;
-                    can-previous: root.cache-can-previous;
-                    can-next: root.cache-can-next;
-                    discover(provider) => { root.cache-discover(provider); }
-                    add-custom(provider, path) => { root.cache-add-custom(provider, path); }
-                    clear-custom => { root.cache-clear-custom(); }
-                    measure => { root.cache-measure(); }
-                    cancel => { root.cache-cancel(); }
-                    filter(filters) => { root.cache-filter(filters); }
-                    turn(delta) => { root.cache-turn(delta); }
-                    select(index, checked) => { root.cache-select(index, checked); }
-                    select-filtered(checked) => { root.cache-select-filtered(checked); }
-                    inspect(index) => { root.cache-inspect(index); }
-                }
-                if root.active-page == Page.cleanup: CleanupPage {
-                    rows: root.cleanup-rows;
-                    plan-rows: root.cleanup-plan-rows;
-                    detail: root.cleanup-detail;
-                    summary: root.cleanup-summary;
-                    inventory-ready: root.cleanup-inventory-ready;
-                    can-preview: root.cleanup-can-preview;
-                    busy: root.cleanup-busy;
-                    cancelling: root.cleanup-cancelling;
-                    preview-ready: root.cleanup-preview-ready;
-                    previous: root.cleanup-previous;
-                    next: root.cleanup-next;
-                    page-label: root.cleanup-page-label;
-                    matches: root.cleanup-matches;
-                    coverage: root.cleanup-coverage;
-                    notice: root.cleanup-notice;
-                    progress: root.cleanup-progress;
-                    plan-title: root.cleanup-plan-title;
-                    plan-summary: root.cleanup-plan-summary;
-                    query: root.cleanup-query;
-                    facet-index: root.cleanup-facet-index;
-                    scan-busy: root.scan-busy;
-                    filter(query, facet) => { root.cleanup-filter(query, facet); }
-                    page(offset) => { root.cleanup-page(offset); }
-                    select(source, id, checked) => { root.cleanup-select(source, id, checked); }
-                    inspect(id) => { root.cleanup-inspect(id); }
-                    exclude(source, id) => { root.cleanup-exclude(source, id); }
-                    clear => { root.cleanup-clear(); }
-                    select-page => { root.cleanup-select-page(); }
-                    preview => { root.cleanup-preview(); }
-                    cancel => { root.cleanup-cancel(); }
-                    close-preview => { root.cleanup-close-preview(); }
-                }
-                if root.active-page == Page.settings: SettingsPage { app-version: root.app-version; }
             }
         }
     }

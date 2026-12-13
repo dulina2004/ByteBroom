@@ -1,5 +1,15 @@
-use std::{io, marker::PhantomData, ptr::null_mut, rc::Rc};
-use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+use std::{
+    ffi::OsString, io, marker::PhantomData, os::windows::ffi::OsStringExt, path::PathBuf,
+    ptr::null_mut, rc::Rc,
+};
+use windows_sys::{
+    Win32::{
+        Storage::FileSystem::QueryDosDeviceW,
+        System::Com::CoTaskMemFree,
+        UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath},
+    },
+    core::GUID,
+};
 
 pub(crate) fn native_volume(letter: u8) -> bool {
     let input = [u16::from(letter.to_ascii_uppercase()), u16::from(b':'), 0];
@@ -59,4 +69,26 @@ impl Drop for ErrorMode {
         // SAFETY: this guard cannot change threads, and the output is optional.
         unsafe { SetThreadErrorMode(self.previous, null_mut()) };
     }
+}
+
+pub(crate) fn known_folder(id: &GUID, fallback: Option<&str>) -> Option<PathBuf> {
+    let mut path = null_mut();
+    // SAFETY: id is a known-folder GUID. Windows allocates the output, released below.
+    let status =
+        unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, null_mut(), &mut path) };
+    let known = if status >= 0 && !path.is_null() {
+        // SAFETY: SHGetKnownFolderPath returns a terminated UTF-16 string.
+        let mut length = 0;
+        while unsafe { *path.add(length) } != 0 {
+            length += 1;
+        }
+        Some(PathBuf::from(OsString::from_wide(unsafe {
+            std::slice::from_raw_parts(path, length)
+        })))
+    } else {
+        None
+    };
+    // SAFETY: the API documents that its output uses the COM task allocator.
+    unsafe { CoTaskMemFree(path.cast()) };
+    known.or_else(|| std::env::var_os(fallback?).map(PathBuf::from))
 }

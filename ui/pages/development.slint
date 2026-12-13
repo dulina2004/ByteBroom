@@ -1,7 +1,9 @@
-import { Button, CheckBox, ComboBox, LineEdit, ProgressIndicator } from "std-widgets.slint";
+import { Button, ButtonTone } from "../components/button.slint";
+import { CheckBox, ComboBox, LineEdit, ProgressIndicator } from "std-widgets.slint";
+import { FileAction, FileActions } from "../components/file-actions.slint";
 import { Theme } from "../theme.slint";
 import { Glyph } from "../components/icon.slint";
-import { EmptyState, Panel, PanelHeading, SecondaryText } from "../components/panel.slint";
+import { Divider, EmptyState, Panel, PanelHeading, SecondaryText } from "../components/panel.slint";
 import { ScanMetric } from "scan.slint";
 
 export enum StoragePhase { idle, discovering, ready, measuring, cancelling, completed, cancelled, failed }
@@ -14,10 +16,13 @@ export struct StorageRow {
 export struct StorageDetails {
     open: bool, index: int, path: string, source: string, evidence: string, description: string,
     effects: string, restoration: string, measurement: string, note: string,
+    can-delete: bool, cleanup-reason: string,
 }
 export struct StorageGroup { name: string, size: string, ratio: float }
 
-component StorageItem inherits Panel {
+component StorageItem inherits Rectangle {
+    in property <bool> actions-enabled;
+    callback file-action(int, FileAction);
     in property <StorageRow> item;
     in property <StorageDetails> details;
     in property <bool> busy;
@@ -26,11 +31,12 @@ component StorageItem inherits Panel {
     private property <bool> expanded: root.details.open && root.details.index == root.item.index;
     min-height: layout.min-height;
     vertical-stretch: 0;
-    border-color: root.expanded ? Theme.accent : Theme.stroke;
+    border-radius: Theme.radius;
+    background: root.expanded ? Theme.raised : transparent;
 
     layout := VerticalLayout {
-        padding: 14px;
-        spacing: 8px;
+        padding: 12px;
+        spacing: 5px;
         alignment: start;
         HorizontalLayout {
             spacing: 10px;
@@ -57,17 +63,22 @@ component StorageItem inherits Panel {
                 vertical-alignment: center;
             }
             Button {
+                tone: ButtonTone.quiet;
                 text: root.expanded ? "Hide details" : "Details";
                 accessible-label: self.text + " for " + root.item.title;
                 clicked => { root.inspect(root.expanded ? -1 : root.item.index); }
             }
         }
-        SecondaryText { text: root.item.tool + "  •  " + root.item.category + "  •  " + root.item.drive; font-size: 13px; }
+        SecondaryText { text: root.item.tool + " · " + root.item.category + " · " + root.item.drive + " · " + root.item.classification + " · " + root.item.status; }
         Text { text: root.item.path; color: Theme.secondary; overflow: elide; min-width: 0px; font-size: 12px; }
-        SecondaryText { text: root.item.classification + "  •  " + root.item.status; font-size: 13px; }
         if root.expanded: VerticalLayout {
             spacing: 8px;
-            Rectangle { height: 1px; background: Theme.stroke; }
+            Divider {}
+            FileActions {
+                can-delete: root.details.can-delete;
+                enabled: root.actions-enabled;
+                action(kind) => { root.file-action(root.item.index, kind); }
+            }
             SecondaryText { text: root.details.path; wrap: char-wrap; }
             SecondaryText { text: root.details.source + "  •  " + root.details.evidence; }
             SecondaryText { text: root.details.measurement; }
@@ -75,11 +86,14 @@ component StorageItem inherits Panel {
             SecondaryText { text: root.details.effects; color: Theme.warning; }
             SecondaryText { text: root.details.restoration; }
             if root.details.note != "": SecondaryText { text: root.details.note; color: Theme.warning; }
+            if root.details.cleanup-reason != "": SecondaryText { text: root.details.cleanup-reason; }
         }
     }
 }
 
 export component DevelopmentPage inherits VerticalLayout {
+    in property <bool> actions-enabled;
+    callback file-action(int, FileAction);
     in property <StoragePhase> phase;
     in property <bool> scan-busy;
     in property <StorageSummary> summary;
@@ -117,11 +131,11 @@ export component DevelopmentPage inherits VerticalLayout {
         min-height: setup.min-height;
         vertical-stretch: 0;
         setup := VerticalLayout {
-            padding: 14px;
+            padding: Theme.card-padding;
             spacing: 10px;
-            PanelHeading { text: "Scan scope"; }
-            SecondaryText { text: "Discovery checks known local tool locations. Review their paths and drives before measuring selected rows."; }
-            HorizontalLayout {
+            PanelHeading { text: "Tool locations"; }
+            SecondaryText { text: "Choose a tool, then review its locations before measuring them."; }
+            FlexboxLayout {
                 spacing: 8px;
                 provider := ComboBox {
                     model: root.providers;
@@ -129,6 +143,7 @@ export component DevelopmentPage inherits VerticalLayout {
                     accessible-label: "Discovery provider";
                 }
                 Button {
+                    tone: root.can-measure ? ButtonTone.normal : ButtonTone.primary;
                     text: "Discover locations";
                     enabled: !root.scan-busy;
                     clicked => {
@@ -138,6 +153,7 @@ export component DevelopmentPage inherits VerticalLayout {
                     }
                 }
                 if !root.running: Button {
+                    tone: root.can-measure ? ButtonTone.primary : ButtonTone.normal;
                     text: root.phase == StoragePhase.completed || root.phase == StoragePhase.cancelled ? "Measure again" : "Measure selected";
                     enabled: root.can-measure && !root.scan-busy;
                     clicked => { root.measure(); }
@@ -188,12 +204,6 @@ export component DevelopmentPage inherits VerticalLayout {
         text: root.notice;
         color: root.notice == "Measurement finished." ? Theme.secondary : Theme.warning;
     }
-    if root.phase == StoragePhase.idle: EmptyState {
-        glyph: Glyph.drive;
-        title: "Discover developer storage";
-        detail: "Preview user-level package caches, managed tools, and protected development data.";
-    }
-
     if root.phase != StoragePhase.idle && !root.running: VerticalLayout {
         spacing: 14px;
         alignment: start;
@@ -291,10 +301,19 @@ export component DevelopmentPage inherits VerticalLayout {
                 title: "No matching locations";
                 detail: "Change the search or filter to see other locations.";
             }
-            for item in root.rows: StorageItem {
-                item: item; details: root.details; busy: root.scan-busy;
-                select(index, checked) => { root.select(index, checked); }
-                inspect(index) => { root.inspect(index); }
+            if root.rows.length > 0: Panel {
+                VerticalLayout {
+                    for item[index] in root.rows: VerticalLayout {
+                        if index > 0: Divider {}
+                        StorageItem {
+                            item: item; details: root.details; busy: root.scan-busy;
+                            actions-enabled: root.actions-enabled;
+                            file-action(id, kind) => { root.file-action(id, kind); }
+                            select(index, checked) => { root.select(index, checked); }
+                            inspect(index) => { root.inspect(index); }
+                        }
+                    }
+                }
             }
         }
         SecondaryText { text: "Sizes are logical file lengths. Hard links, compression, and sparse files can change allocated and reclaimable space."; }

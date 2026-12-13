@@ -1,4 +1,4 @@
-export enum Glyph { none, logo, dashboard, scan, cleanup, settings, drive, used, free, spark }
+export enum Glyph { none, logo, dashboard, scan, cleanup, settings, drive, used, free, spark, shield, clock, folder }
 
 component StrokeIcon inherits Path {
     in property <color> ink;
@@ -14,6 +14,18 @@ export component Icon inherits Rectangle {
     in property <length> size: 18px;
     width: root.size;
     height: root.size;
+    if root.glyph == Glyph.folder: StrokeIcon {
+        ink: root.ink;
+        commands: "M 3 6 H 10 L 12 8 H 21 V 19 H 3 Z";
+    }
+    if root.glyph == Glyph.clock: StrokeIcon {
+        ink: root.ink;
+        commands: "M 12 3 A 9 9 0 1 1 12 21 A 9 9 0 1 1 12 3 Z M 12 7 V 12 L 16 14";
+    }
+    if root.glyph == Glyph.shield: StrokeIcon {
+        ink: root.ink;
+        commands: "M 12 3 L 19 6 V 11 Q 19 17 12 21 Q 5 17 5 11 V 6 Z M 9 12 L 11 14 L 15 10";
+    }
 
     if root.glyph == Glyph.logo: StrokeIcon {
         ink: root.ink;

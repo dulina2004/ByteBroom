@@ -142,6 +142,30 @@ impl StorageView {
         view
     }
 
+    pub(super) fn path(&self, index: usize) -> Option<PathBuf> {
+        Some(self.0.borrow().inventory.resources.get(index)?.path.clone())
+    }
+
+    pub(super) fn cache(&self, index: usize) -> Option<Resource> {
+        let state = self.0.borrow();
+        if state.scope_dirty {
+            return None;
+        }
+        state.inventory.resources.get(index).cloned()
+    }
+
+    pub(super) fn invalidate_after_cleanup(&self, window: &AppWindow) {
+        let mut state = self.0.borrow_mut();
+        state.inventory = Inventory::default();
+        state.page = 0;
+        state.render_summary(window);
+        state.render_scope(window);
+        state.apply_filter(window);
+        window.set_cache_details(StorageDetails::default());
+        window.set_cache_phase(StoragePhase::Idle);
+        window.set_cache_notice("Discover locations again to refresh cache results.".into());
+    }
+
     fn add_custom(&self, window: &AppWindow, provider: i32, path: &str) {
         let Some(tool) = tool_at(provider) else {
             return;
@@ -541,7 +565,10 @@ fn details(item: &Resource) -> StorageDetails {
     if item.skipped_links != 0 {
         measurement.push_str(&format!(" • {} reparse points skipped", item.skipped_links));
     }
+    let cleanup_reason = crate::cleanup::cache_cleanup_reason(item);
     StorageDetails {
+        can_delete: cleanup_reason.is_none(),
+        cleanup_reason: cleanup_reason.unwrap_or_default().into(),
         open: true,
         index: item.id as i32,
         path: item.path.to_string_lossy().as_ref().into(),

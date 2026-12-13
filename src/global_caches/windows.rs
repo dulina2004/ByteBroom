@@ -1,21 +1,13 @@
 use std::{
-    ffi::OsString,
     io,
-    os::windows::ffi::OsStringExt,
     path::{Component, Path, PathBuf, Prefix},
-    ptr::null_mut,
 };
 
-use windows_sys::{
-    Win32::{
-        Storage::FileSystem::GetLogicalDrives,
-        System::Com::CoTaskMemFree,
-        UI::Shell::{
-            FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_RoamingAppData,
-            KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
-        },
+use windows_sys::Win32::{
+    Storage::FileSystem::GetLogicalDrives,
+    UI::Shell::{
+        FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_RoamingAppData,
     },
-    core::GUID,
 };
 
 use super::{
@@ -24,15 +16,15 @@ use super::{
 };
 use crate::{
     scanner::{Cancellation, windows::Directory},
-    windows_fs::native_volume,
+    windows_fs::{known_folder, native_volume},
 };
 
 pub(super) fn environment() -> Environment {
     Environment {
-        home: known_folder(&FOLDERID_Profile, "USERPROFILE"),
-        local: known_folder(&FOLDERID_LocalAppData, "LOCALAPPDATA"),
-        roaming: known_folder(&FOLDERID_RoamingAppData, "APPDATA"),
-        program_data: known_folder(&FOLDERID_ProgramData, "PROGRAMDATA"),
+        home: known_folder(&FOLDERID_Profile, Some("USERPROFILE")),
+        local: known_folder(&FOLDERID_LocalAppData, Some("LOCALAPPDATA")),
+        roaming: known_folder(&FOLDERID_RoamingAppData, Some("APPDATA")),
+        program_data: known_folder(&FOLDERID_ProgramData, Some("PROGRAMDATA")),
         temp: std::env::var_os("TEMP").map(PathBuf::from),
         drives: local_drives(),
         variables: VARIABLES
@@ -40,28 +32,6 @@ pub(super) fn environment() -> Environment {
             .filter_map(|&name| std::env::var_os(name).map(|value| (name, value)))
             .collect(),
     }
-}
-
-fn known_folder(id: &GUID, fallback: &str) -> Option<PathBuf> {
-    let mut path = null_mut();
-    // SAFETY: id is a known-folder GUID. Windows allocates the output, released below.
-    let status =
-        unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, null_mut(), &mut path) };
-    let known = if status >= 0 && !path.is_null() {
-        // SAFETY: SHGetKnownFolderPath returns a terminated UTF-16 string.
-        let mut length = 0;
-        while unsafe { *path.add(length) } != 0 {
-            length += 1;
-        }
-        Some(PathBuf::from(OsString::from_wide(unsafe {
-            std::slice::from_raw_parts(path, length)
-        })))
-    } else {
-        None
-    };
-    // SAFETY: the API documents that its output uses the COM task allocator.
-    unsafe { CoTaskMemFree(path.cast()) };
-    known.or_else(|| std::env::var_os(fallback).map(PathBuf::from))
 }
 
 fn local_drives() -> Vec<char> {

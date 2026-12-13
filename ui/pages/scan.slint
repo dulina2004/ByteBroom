@@ -1,4 +1,5 @@
-import { Button, ProgressIndicator } from "std-widgets.slint";
+import { Button, ButtonTone } from "../components/button.slint";
+import { ProgressIndicator } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Glyph } from "../components/icon.slint";
 import { EmptyState, Panel, PanelHeading, SecondaryText } from "../components/panel.slint";
@@ -25,15 +26,15 @@ export component ScanMetric inherits Panel {
     in property <string> label;
     in property <string> value;
     min-width: 111px;
-    height: 82px;
+    height: 72px;
     horizontal-stretch: 1;
 
     VerticalLayout {
-        padding: 14px;
+        padding: 12px;
         spacing: 4px;
         alignment: center;
-        Text { text: root.label; color: Theme.secondary; font-size: 12px; }
-        Text { text: root.value; color: Theme.text; font-size: 22px; font-weight: 680; }
+        Text { text: root.label; color: Theme.secondary; font-size: 12px; min-width: 0px; overflow: elide; }
+        Text { text: root.value; color: Theme.text; font-size: 22px; font-weight: 650; }
     }
 }
 
@@ -43,6 +44,9 @@ export component ScanPage inherits VerticalLayout {
     in property <[DirectoryDisplay]> directories;
     in property <string> scan-root;
     in property <string> error;
+    in property <bool> can-pick;
+    in property <bool> picking;
+    callback pick();
     callback cancel();
     callback view-artifacts();
     callback view-analyzer();
@@ -55,8 +59,11 @@ export component ScanPage inherits VerticalLayout {
 
     if root.phase == ScanPhase.idle: EmptyState {
         glyph: Glyph.scan;
-        title: "Choose a scan location";
-        detail: "Select Scan a folder, or start a scan from a drive card on the dashboard.";
+        title: "Scan a folder for space usage";
+        detail: "Choose a folder, or analyze a whole drive from the dashboard.";
+        action: root.picking ? "Opening picker…" : "Scan a folder…";
+        action-enabled: root.can-pick;
+        activated => { root.pick(); }
     }
 
     if root.phase != ScanPhase.idle: Panel {
@@ -88,6 +95,7 @@ export component ScanPage inherits VerticalLayout {
                 }
                 if !root.running && root.show-totals: Button {
                     text: "View analyzer";
+                    tone: ButtonTone.primary;
                     height: 34px;
                     clicked => { root.view-analyzer(); }
                 }

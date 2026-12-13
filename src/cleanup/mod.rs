@@ -1,4 +1,8 @@
+mod execution;
 mod policy;
+#[cfg(windows)]
+mod removal;
+pub(crate) use execution::{Approval, ExecutionError, RemovalOutcome, Removed, Report, execute};
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
@@ -6,6 +10,8 @@ mod windows;
 
 #[cfg(windows)]
 pub(crate) use policy::tracked;
+#[cfg(windows)]
+pub(crate) use removal::{IndexedFile, ManualPlan, manual_file_name};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,6 +20,8 @@ use std::{
     time::SystemTime,
 };
 
+#[cfg(windows)]
+use crate::global_caches::{Kind, Resource, Source, Status, Tool};
 use crate::{
     detectors::{Confidence, Measurement, Review},
     scanner::{Cancellation, ScanOutcome, ScanResult, ScopeIdentity},
@@ -25,7 +33,41 @@ use self::policy::Rule;
 pub(crate) const IDENTITY_LIMIT: usize = 1024;
 const CANDIDATE_LIMIT: usize = 1024;
 pub(crate) const SELECTION_LIMIT: usize = 64;
-pub(crate) const POLICY_VERSION: u32 = 1;
+pub(crate) const POLICY_VERSION: u32 = 5;
+
+#[cfg(windows)]
+pub(crate) fn cache_cleanup_reason(cache: &Resource) -> Option<&'static str> {
+    global_cache_candidate(cache).err()
+}
+
+#[cfg(windows)]
+fn global_cache_candidate(cache: &Resource) -> Result<(Rule, ScopeIdentity), &'static str> {
+    let rule = match (cache.tool, cache.kind) {
+        (Tool::Npm, Kind::Cache) => Rule::NpmDownload,
+        (Tool::Arduino, Kind::Cache) => Rule::ArduinoDownload,
+        _ => return Err("ByteBroom can measure this location for review."),
+    };
+    if cache.source != Source::Default
+        || cache.confidence != Confidence::High
+        || !rule.global_path(&cache.path)
+    {
+        return Err("Permanent deletion requires the documented default download cache location.");
+    }
+    if cache.status != Status::Measured
+        || cache.skipped_links != 0
+        || !cache.measured.is_some_and(|size| size.inaccessible == 0)
+    {
+        return Err("Measure the complete cache without inaccessible or linked entries first.");
+    }
+    if rule == Rule::ArduinoDownload && cache.measured.is_some_and(|size| size.files == 0) {
+        return Err("The download cache has no files to remove.");
+    }
+    let identity = cache
+        .scope_identity()
+        .filter(|id| rule.global_path(&id.2))
+        .ok_or("Windows could not verify the cache identity.")?;
+    Ok((rule, identity))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Eligibility {
@@ -34,16 +76,24 @@ pub(crate) enum Eligibility {
     Protected,
     Unsupported,
     Incomplete,
+    ScanIncomplete,
+    IdentityMissing,
 }
 
 impl Eligibility {
     pub(crate) fn reason(self) -> &'static str {
         match self {
-            Self::Eligible => "Eligible for metadata preview",
-            Self::Review => "Individual review required",
+            Self::Eligible => "Eligible for cleanup preview",
+            Self::Review => "Add this artifact individually to review its removal",
             Self::Protected => "Protected path or resource",
             Self::Unsupported => "Outside the preview allowlist",
-            Self::Incomplete => "Requires a complete scan with verified identities",
+            Self::Incomplete => {
+                "Windows could not read part of this folder. Close the tool using it and scan the project again."
+            }
+            Self::ScanIncomplete => "The scan did not finish. Scan the project again.",
+            Self::IdentityMissing => {
+                "The folder could not be verified in this scan. Scan the project folder directly."
+            }
         }
     }
 
@@ -75,10 +125,11 @@ pub(crate) struct Candidate {
     pub(crate) search: String,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Scope {
     path: PathBuf,
     identity: Option<ScopeIdentity>,
+    global: bool,
 }
 
 #[derive(Default)]
@@ -91,15 +142,15 @@ pub(crate) struct Registry {
 impl Registry {
     pub(crate) fn from_scan(scan: &mut ScanResult) -> Self {
         let identities = std::mem::take(&mut scan.cleanup_identities);
-        let complete = matches!(scan.outcome, ScanOutcome::Completed)
-            && !scan.developer.partial
-            && scan
-                .identity
-                .as_ref()
-                .is_some_and(|identity| identity.1 != [0; 16]);
+        let complete = matches!(scan.outcome, ScanOutcome::Completed);
+        let scope_verified = scan
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.1 != [0; 16]);
         let scope = Arc::new(Scope {
             path: scan.root.clone(),
             identity: scan.identity.clone(),
+            global: false,
         });
         let mut candidates = BTreeMap::new();
         let mut omitted = 0;
@@ -125,12 +176,12 @@ impl Registry {
                 Eligibility::Protected
             } else if rule.is_none() {
                 Eligibility::Unsupported
-            } else if !complete
-                || !artifact.measured_completely
-                || target.is_none()
-                || owner.is_none()
-            {
+            } else if !complete {
+                Eligibility::ScanIncomplete
+            } else if !artifact.measured_completely {
                 Eligibility::Incomplete
+            } else if !scope_verified || target.is_none() || owner.is_none() {
+                Eligibility::IdentityMissing
             } else if artifact.review != Review::Cache || artifact.confidence != Confidence::High {
                 Eligibility::Review
             } else {
@@ -195,6 +246,8 @@ pub(crate) enum Rejection {
     Protected,
     Reparse,
     Inaccessible,
+    Permission,
+    InUse,
     Missing,
     Evidence,
     Overlap,
@@ -213,8 +266,12 @@ impl Rejection {
             Self::Protected => "Protected or unexpected content was found",
             Self::Reparse => "Link, reparse point, or offline object encountered",
             Self::Inaccessible => "Windows could not validate all metadata",
+            Self::Permission => "Windows denied access to this folder",
+            Self::InUse => {
+                "A file or folder is in use. Close the relevant tool and make a new preview"
+            }
             Self::Missing => "Target or required project directory is missing",
-            Self::Evidence => "Required project or generated-output evidence is missing",
+            Self::Evidence => "Required project, tool, or generated-output evidence is missing",
             Self::Overlap => "Overlaps another selected target",
             Self::Excluded => "Overlaps an excluded target",
             Self::Limit => "The validation depth or work limit was reached",
@@ -227,13 +284,40 @@ impl Rejection {
 
 pub(crate) struct Plan {
     id: PlanId,
+    scope: Arc<Scope>,
     created: SystemTime,
     validated: Vec<Arc<Candidate>>,
     rejected: Vec<(Arc<Candidate>, Rejection)>,
     cancelled: bool,
+    blocks: BTreeMap<usize, ExecutionError>,
+    #[cfg(windows)]
+    manifests: BTreeMap<usize, removal::Manifest>,
 }
 
 impl Plan {
+    pub(crate) fn key(&self) -> String {
+        format!("{}-{}-{}", self.id.session, self.id.scan, self.id.revision)
+    }
+
+    pub(crate) fn can_execute(&self) -> bool {
+        !self.cancelled && self.ready().next().is_some()
+    }
+
+    pub(crate) fn ready(&self) -> impl Iterator<Item = &Arc<Candidate>> {
+        self.validated
+            .iter()
+            .filter(|item| self.execution_block(item.id).is_none())
+    }
+
+    pub(crate) fn execution_block(&self, id: usize) -> Option<ExecutionError> {
+        self.blocks.get(&id).copied().or_else(|| {
+            #[cfg(windows)]
+            if self.manifests.contains_key(&id) {
+                return None;
+            }
+            Some(ExecutionError::Unsupported)
+        })
+    }
     pub(crate) fn created(&self) -> SystemTime {
         self.created
     }
@@ -256,6 +340,7 @@ pub(crate) struct Session {
     scan: u64,
     revision: u64,
     active: Option<PlanId>,
+    confirming: Option<PlanId>,
     plan: Option<Plan>,
 }
 
@@ -271,6 +356,7 @@ impl Default for Session {
             scan: 0,
             revision: 0,
             active: None,
+            confirming: None,
             plan: None,
         }
     }
@@ -381,6 +467,7 @@ impl Session {
     pub(crate) fn invalidate(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.active = None;
+        self.confirming = None;
         self.plan = None;
     }
 
@@ -388,7 +475,73 @@ impl Session {
         if self.selected.is_empty() {
             return None;
         }
+        let candidates = self
+            .selected
+            .iter()
+            .map(|id| Arc::clone(&self.registry.candidates[id]))
+            .collect();
+        self.make_request(candidates)
+    }
+
+    pub(crate) fn request_one(&mut self, id: usize) -> Option<Request> {
+        let item = self.registry.candidates.get(&id)?;
+        if self.excluded(id) || !item.eligibility.selectable() {
+            return None;
+        }
+        self.make_request(vec![Arc::clone(item)])
+    }
+
+    fn make_request(&mut self, candidates: Vec<Arc<Candidate>>) -> Option<Request> {
         let scope = self.registry.scope.clone()?;
+        Some(self.request_in_scope(scope, candidates))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn request_cache(&mut self, cache: &Resource) -> Option<Request> {
+        let (rule, identity) = global_cache_candidate(cache).ok()?;
+        let parent = cache.path.parent()?.to_owned();
+        let scope = Arc::new(Scope {
+            path: parent.clone(),
+            identity: None,
+            global: true,
+        });
+        let (mut warning, regeneration) = cache.effects();
+        let (evidence, artifact_evidence) = if rule == Rule::ArduinoDownload {
+            warning = "Finish board and library installations and close Arduino IDE or CLI before deleting this cache. Future installs may download the archives again.";
+            (
+                "Default Arduino download location",
+                "Arduino index and staged archive layout",
+            )
+        } else {
+            (
+                "Documented npm location",
+                "Expected content-addressed downloads and index",
+            )
+        };
+        let candidate = Arc::new(Candidate {
+            id: cache.id,
+            path: cache.path.clone(),
+            project: parent,
+            name: name(&cache.path).into(),
+            ecosystem: cache.tool.name(),
+            category: cache.kind.label(),
+            risk: cache.risk(),
+            eligibility: Eligibility::Review,
+            measurement: cache.measured?,
+            evidence,
+            artifact_evidence,
+            description: cache.description,
+            regeneration,
+            warning,
+            rule: Some(rule),
+            identity: Some(identity),
+            project_identity: None,
+            search: String::new(),
+        });
+        Some(self.request_in_scope(scope, vec![candidate]))
+    }
+
+    fn request_in_scope(&mut self, scope: Arc<Scope>, candidates: Vec<Arc<Candidate>>) -> Request {
         self.invalidate();
         let id = PlanId {
             session: self.id,
@@ -396,20 +549,16 @@ impl Session {
             revision: self.revision,
         };
         self.active = Some(id);
-        Some(Request {
+        Request {
             id,
             scope,
-            candidates: self
-                .selected
-                .iter()
-                .map(|id| Arc::clone(&self.registry.candidates[id]))
-                .collect(),
+            candidates,
             excluded: self
                 .excluded
                 .iter()
                 .map(|id| Arc::clone(&self.registry.candidates[id]))
                 .collect(),
-        })
+        }
     }
 
     pub(crate) fn publish(&mut self, plan: Plan) -> bool {
@@ -420,6 +569,19 @@ impl Session {
         self.plan = Some(plan);
         true
     }
+
+    pub(crate) fn begin_confirmation(&mut self, key: &str) -> bool {
+        self.confirming = self
+            .plan
+            .as_ref()
+            .filter(|plan| plan.key() == key && plan.can_execute())
+            .map(|plan| plan.id);
+        self.confirming.is_some()
+    }
+
+    pub(crate) fn close_confirmation(&mut self) {
+        self.confirming = None;
+    }
 }
 
 pub(crate) fn preview(
@@ -427,6 +589,47 @@ pub(crate) fn preview(
     stop: &Cancellation,
     progress: impl FnMut(usize, usize),
 ) -> Plan {
+    #[cfg(windows)]
+    {
+        let mut request = request;
+        let prepared = if request.scope.global {
+            windows::scope_identity(&request.scope.path, stop).map(|identity| {
+                Arc::make_mut(&mut request.scope).identity = Some(identity);
+            })
+        } else {
+            Ok(())
+        };
+        let mut blocks = BTreeMap::new();
+        let mut manifests = BTreeMap::new();
+        let mut remaining = removal::MAX_PLAN_ENTRIES;
+        let mut plan = build(request, stop, progress, |scope, item, stop| {
+            prepared?;
+            validate(scope, item, stop)?;
+            let count = item
+                .measurement
+                .files
+                .saturating_add(item.measurement.directories);
+            let snapshot = if count > remaining {
+                Err(ExecutionError::PlanLimit)
+            } else {
+                removal::snapshot(scope, item, stop)
+            };
+            match snapshot {
+                Ok(manifest) => {
+                    remaining -= count;
+                    manifests.insert(item.id, manifest);
+                }
+                Err(error) => {
+                    blocks.insert(item.id, error);
+                }
+            }
+            Ok(())
+        });
+        plan.blocks = blocks;
+        plan.manifests = manifests;
+        plan
+    }
+    #[cfg(not(windows))]
     build(request, stop, progress, validate)
 }
 
@@ -438,10 +641,14 @@ fn build(
 ) -> Plan {
     let mut plan = Plan {
         id: request.id,
+        scope: Arc::clone(&request.scope),
         created: SystemTime::now(),
         validated: Vec::new(),
         rejected: Vec::new(),
         cancelled: false,
+        blocks: BTreeMap::new(),
+        #[cfg(windows)]
+        manifests: BTreeMap::new(),
     };
     request.candidates.sort_unstable_by(|a, b| {
         a.path
